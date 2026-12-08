@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@effect/platform-node-shared': 4.1.3
+  '@effect/platform-node-shared': 4.2.1
 
 importers:
 
@@ -33,11 +33,11 @@ importers:
         specifier: ^0.7.9
         version: 0.7.9
       '@effect/tsgo':
-        specifier: ^0.67.5
-        version: 0.67.5
+        specifier: ^0.74.2
+        version: 0.74.2
       '@effect/vitest':
-        specifier: 4.1.3
-        version: 4.1.3(effect@4.1.3)(vitest@5.1.0(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5)(tsx@4.23.15)(yaml@2.9.0)))
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(vitest@5.1.0(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5)(tsx@4.23.15)(yaml@2.9.0)))
       '@types/node':
         specifier: ^22.20.5
         version: 22.20.5
@@ -48,8 +48,8 @@ importers:
         specifier: ^0.64.3
         version: 0.64.3
       effect:
-        specifier: 4.1.3
-        version: 4.1.3
+        specifier: 4.2.1
+        version: 4.2.1
       esbuild:
         specifier: 0.27.2
         version: 0.27.2
@@ -75,18 +75,18 @@ importers:
   packages/odata-effect:
     dependencies:
       effect:
-        specifier: 4.1.3
-        version: 4.1.3
+        specifier: 4.2.1
+        version: 4.2.1
     publishDirectory: dist
 
   packages/odata-effect-generator:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.1.3
-        version: 4.1.3(effect@4.1.3)(redis@6.2.1)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.2.1)
       effect:
-        specifier: 4.1.3
-        version: 4.1.3
+        specifier: 4.2.1
+        version: 4.2.1
       xml2js:
         specifier: ^0.6.2
         version: 0.6.2
@@ -105,12 +105,12 @@ importers:
         specifier: workspace:*
         version: link:../odata-effect/dist
       effect:
-        specifier: 4.1.3
-        version: 4.1.3
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.3
-        version: 4.1.3(effect@4.1.3)(redis@6.2.1)
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)(redis@6.2.1)
     publishDirectory: dist
 
 packages:
@@ -381,62 +381,62 @@ packages:
     engines: {node: '>=16.17.1'}
     hasBin: true
 
-  '@effect/platform-node-shared@4.1.3':
-    resolution: {integrity: sha512-zcFjbgWuT66NJHi6cCx8/BywQ/pR8I3wSd4GsNolMjwlvMRDELUodTxEPOhwt+sAVekueFPf1lyCS2I05Svnfw==}
+  '@effect/platform-node-shared@4.2.1':
+    resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.3
+      effect: ^4.2.1
 
-  '@effect/platform-node@4.1.3':
-    resolution: {integrity: sha512-1hT2k2piMmqU3aHnJgVH4zhgmGVCgB1sUw63Pry8/U5QQvehr0ohp9DokSjWXM5MpafQbFv6n+4sEF4I44e+5A==}
+  '@effect/platform-node@4.2.1':
+    resolution: {integrity: sha512-CnhbuIoM8oxEzgsRznv7cCyaQtN8XBMoDuUtd7z/V759GlJOBZccu6L84Su5LQb+i1ywoZQ+K2laF8ZX9v7rHQ==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: ^4.1.3
+      effect: ^4.2.1
       redis: '>=5.1.0 <7.0.0'
 
-  '@effect/tsgo-darwin-arm64@0.67.5':
-    resolution: {integrity: sha512-wCtc/UafbsiWDZlDboVqW6qZI4PdlJzWnK1M29KgJVrey0E6yvGA9YV0ak+38cVqcAaXm1azL9qgI0IKwgNk8A==}
+  '@effect/tsgo-darwin-arm64@0.74.2':
+    resolution: {integrity: sha512-N5Bum7S3tOAGOY6mASmOepa1ULoc3Q8QgvWAuYImQMyqGDzruVHVHPMC2gxdG6o9gJ70A92j6LVQ6uIde6Vz/A==}
     cpu: [arm64]
     os: [darwin]
 
-  '@effect/tsgo-darwin-x64@0.67.5':
-    resolution: {integrity: sha512-fA52RhsSuiVZtEFWS1xOn5y2Ko2I58/0illjt2yi2yLaVjXAs8Cqw2nnmvM1Ra4MWv0RV19kC8LUIRy8LNE8mw==}
+  '@effect/tsgo-darwin-x64@0.74.2':
+    resolution: {integrity: sha512-v9twjfCIb0OkOnEXbVIz+NOIJJ+R0tx4/1RBhWwVEmSUb6NWECBAV0l4kOH719Pa2FxmGCRiEbdDiFWrLO6+mQ==}
     cpu: [x64]
     os: [darwin]
 
-  '@effect/tsgo-linux-arm64@0.67.5':
-    resolution: {integrity: sha512-xF2gZnrN8kH7iasqiX9cyHrn0RusiXsZIMDZPDDbwai50tMUfeyaMu86Djxj/7tPjT8CUjKq22NRvqd5ADTjqw==}
+  '@effect/tsgo-linux-arm64@0.74.2':
+    resolution: {integrity: sha512-q6Tsx8e6iyT53WMVAdE70aKHi0sH4guSjNKHdgBds5wi5GcGb4DuL+NXVwJZ6mQEcR7rVwfQPW7BprWx/LeOvg==}
     cpu: [arm64]
     os: [linux]
 
-  '@effect/tsgo-linux-arm@0.67.5':
-    resolution: {integrity: sha512-0CVYXGbele2GjzZhyMabeZyQqNRLIdCyY0Gqm8Ja81PaknhBOLV+zOvrAhrytWNMI1BgIH6pyzYYHCORwHyUYw==}
+  '@effect/tsgo-linux-arm@0.74.2':
+    resolution: {integrity: sha512-Uy4hFJrl7mIBGVeMRCpT3doXeKpbZPBiXCZf2FyQ9pMmbnwrpWcugVH9IcjsmZWHHGy/4JjpIJvNzyQX5rYQIQ==}
     cpu: [arm]
     os: [linux]
 
-  '@effect/tsgo-linux-x64@0.67.5':
-    resolution: {integrity: sha512-dvwC3f39Yv++Pf0B32Jua/E1Rcc4BTDrBGRg5ZSEA8fupZ6xXYQlfI/2K2XnsmXNwfsNGBjtybJ2EeIKygvuwQ==}
+  '@effect/tsgo-linux-x64@0.74.2':
+    resolution: {integrity: sha512-aWKD9HBhgYEp0gRC6i9CwSL6vi1z04F+x0uMooDVEBPKLQeMcveu8WgNFm6akmWQM9MRb6Ahy7+mbm4Zk04/VQ==}
     cpu: [x64]
     os: [linux]
 
-  '@effect/tsgo-win32-arm64@0.67.5':
-    resolution: {integrity: sha512-OlKhwfj5Xk/IwZ6ed4iBcsa09BuEwqNBjbVPa4lL12zer2ezub/ovMMsAUfXuHCLPridH0Js/uqvhsQ9mCUu/A==}
+  '@effect/tsgo-win32-arm64@0.74.2':
+    resolution: {integrity: sha512-qnR4pcw/sE5eMPUWyfa/eBjId0VTRob7Pii/An3nfvrecWv5IjHsLbLugdSIFYJTb+UP3jJ6IPX693tC3FGNwA==}
     cpu: [arm64]
     os: [win32]
 
-  '@effect/tsgo-win32-x64@0.67.5':
-    resolution: {integrity: sha512-KgCzldADMkw2uHPU995Sfaf+YObqciYh5Kb1A6LHigs6p7jonPYHEpZp2uN6nSiyt0BB6pX/wZJiKF2rhpqRcg==}
+  '@effect/tsgo-win32-x64@0.74.2':
+    resolution: {integrity: sha512-/jCVCK9TWjm79bxRTxEuc0H3s4Hp0jyO809famUFEP0XnZ274lrK8ejUKbYwDcn+EZaVsKTeq+SDpsj+jjqY/A==}
     cpu: [x64]
     os: [win32]
 
-  '@effect/tsgo@0.67.5':
-    resolution: {integrity: sha512-uL3mf3Q6F3aFOZK/qLb3eHUcztmgTIbabk0enTiA3t8nZm5EygE3eYT4+XQCp+aWCEzYcc2C3b6sljlsFGzTHg==}
+  '@effect/tsgo@0.74.2':
+    resolution: {integrity: sha512-ywb00ksyRWXlWKF0TxCuhZ1eHBGB39eZ+PuJLM7jkORWaWsz5wifo8mtDnMOaURs4i7NtmI++vCe6WOpicUb9w==}
     hasBin: true
 
-  '@effect/vitest@4.1.3':
-    resolution: {integrity: sha512-HgwaaL0BqPX1/tXWQxa1+AfWjcWdJs/+sgxkOTXVDOJuqYpgqDkvZfVdwh1CJ9iNAS7Xx370ranRcNC4X+3v+A==}
+  '@effect/vitest@4.2.1':
+    resolution: {integrity: sha512-7F/u/v1xbegPssiyTjGUzpFe2U0V/+jJ4I0KgPPjdc4HNHb35fDPJBWd57Ok8GdT2EDF9n8DIa6EHMcFCCFQfg==}
     peerDependencies:
-      effect: ^4.1.3
+      effect: ^4.2.1
       vitest: '>=5.0.0 <6.0.0'
 
   '@esbuild/aix-ppc64@0.27.2':
@@ -1392,8 +1392,8 @@ packages:
     resolution: {integrity: sha512-/ENhr1iBM1ZfDBdLRCwSuOZ6SCv6cN6Tl3xvtJDHJbFJYjiYy6AHrzPtU/FSCvEG16YTcCNqkO/xDBxaDHIh8w==}
     hasBin: true
 
-  effect@4.1.3:
-    resolution: {integrity: sha512-QWNEu35groH/78Ejq01lZGt8U0sF1P4nrhbcAZz5WffcS27bUUK9C/db+xWWUwNYUvFD5SrSLE0mFGtwyP0PCQ==}
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   electron-to-chromium@1.5.479:
     resolution: {integrity: sha512-uAJdJQ7vHa4TvPfzt1TOqoRgHmav5gwmqHMPLxBH6m8Cbj5R9/z/rygTOQiZ8pe5g0ZAEogga1bP6HoKcOzx/Q==}
@@ -1889,8 +1889,8 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   universalify@0.1.2:
@@ -2003,8 +2003,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.22.2:
-    resolution: {integrity: sha512-/rEZ2ejown2N5gxVTHUu9bVVC7ttu0/Tgzf5hbTOixR3Fs7mbbXgn2DbdbcKgJOmpQMtrIUWivtYuVMnp/W/yA==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2381,59 +2381,59 @@ snapshots:
 
   '@effect/build-utils@0.7.9': {}
 
-  '@effect/platform-node-shared@4.1.3(effect@4.1.3)':
+  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.1.3
-      ws: 8.22.2
+      effect: 4.2.1
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.1.3(effect@4.1.3)(redis@6.2.1)':
+  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.2.1)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.3(effect@4.1.3)
-      effect: 4.1.3
+      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
+      effect: 4.2.1
       redis: 6.2.1
-      undici: 8.12.4
+      undici: 8.14.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/tsgo-darwin-arm64@0.67.5':
+  '@effect/tsgo-darwin-arm64@0.74.2':
     optional: true
 
-  '@effect/tsgo-darwin-x64@0.67.5':
+  '@effect/tsgo-darwin-x64@0.74.2':
     optional: true
 
-  '@effect/tsgo-linux-arm64@0.67.5':
+  '@effect/tsgo-linux-arm64@0.74.2':
     optional: true
 
-  '@effect/tsgo-linux-arm@0.67.5':
+  '@effect/tsgo-linux-arm@0.74.2':
     optional: true
 
-  '@effect/tsgo-linux-x64@0.67.5':
+  '@effect/tsgo-linux-x64@0.74.2':
     optional: true
 
-  '@effect/tsgo-win32-arm64@0.67.5':
+  '@effect/tsgo-win32-arm64@0.74.2':
     optional: true
 
-  '@effect/tsgo-win32-x64@0.67.5':
+  '@effect/tsgo-win32-x64@0.74.2':
     optional: true
 
-  '@effect/tsgo@0.67.5':
+  '@effect/tsgo@0.74.2':
     optionalDependencies:
-      '@effect/tsgo-darwin-arm64': 0.67.5
-      '@effect/tsgo-darwin-x64': 0.67.5
-      '@effect/tsgo-linux-arm': 0.67.5
-      '@effect/tsgo-linux-arm64': 0.67.5
-      '@effect/tsgo-linux-x64': 0.67.5
-      '@effect/tsgo-win32-arm64': 0.67.5
-      '@effect/tsgo-win32-x64': 0.67.5
+      '@effect/tsgo-darwin-arm64': 0.74.2
+      '@effect/tsgo-darwin-x64': 0.74.2
+      '@effect/tsgo-linux-arm': 0.74.2
+      '@effect/tsgo-linux-arm64': 0.74.2
+      '@effect/tsgo-linux-x64': 0.74.2
+      '@effect/tsgo-win32-arm64': 0.74.2
+      '@effect/tsgo-win32-x64': 0.74.2
 
-  '@effect/vitest@4.1.3(effect@4.1.3)(vitest@5.1.0(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5)(tsx@4.23.15)(yaml@2.9.0)))':
+  '@effect/vitest@4.2.1(effect@4.2.1)(vitest@5.1.0(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5)(tsx@4.23.15)(yaml@2.9.0)))':
     dependencies:
-      effect: 4.1.3
+      effect: 4.2.1
       vitest: 5.1.0(@types/node@22.20.5)(vite@7.3.8(@types/node@22.20.5)(tsx@4.23.15)(yaml@2.9.0))
 
   '@esbuild/aix-ppc64@0.27.2':
@@ -2827,7 +2827,7 @@ snapshots:
 
   '@types/ws@8.18.2':
     dependencies:
-      '@types/node': 26.6.6
+      '@types/node': 22.20.5
 
   '@types/xml2js@0.4.14':
     dependencies:
@@ -3037,7 +3037,7 @@ snapshots:
       '@dprint/win32-arm64': 0.64.3
       '@dprint/win32-x64': 0.64.3
 
-  effect@4.1.3: {}
+  effect@4.2.1: {}
 
   electron-to-chromium@1.5.479: {}
 
@@ -3561,7 +3561,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.12.4: {}
+  undici@8.14.1: {}
 
   universalify@0.1.2: {}
 
@@ -3621,7 +3621,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.22.2: {}
+  ws@8.23.1: {}
 
   xml2js@0.6.2:
     dependencies:

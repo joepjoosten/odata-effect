@@ -21,7 +21,7 @@ The usual workflow is:
 For a Node.js app using generated clients:
 
 ```bash
-pnpm add @odata-effect/odata-effect @odata-effect/odata-effect-promise effect@4.1.3 @effect/platform-node@4.1.3
+pnpm add @odata-effect/odata-effect @odata-effect/odata-effect-promise effect@4.2.1 @effect/platform-node@4.2.1
 pnpm add -D @odata-effect/odata-effect-generator
 ```
 

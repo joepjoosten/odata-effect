@@ -9,4 +9,4 @@ allowBuilds:
   esbuild: false
 
 overrides:
-  "@effect/platform-node-shared": 4.1.3
+  "@effect/platform-node-shared": 4.2.1

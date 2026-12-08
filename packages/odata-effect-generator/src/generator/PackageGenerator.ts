@@ -36,7 +36,7 @@ export const generatePackageJson = (dataModel: DataModel, config: PackageConfig)
       dependencies: {
         "@odata-effect/odata-effect": "^1.3.2",
         "@odata-effect/odata-effect-promise": "^4.0.11",
-        effect: "4.1.3"
+        effect: "4.2.1"
       },
       devDependencies: {
         typescript: "^7.0.2",

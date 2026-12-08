@@ -1,5 +1,14 @@
 # @odata-effect/odata-effect-promise
 
+## 4.0.13
+
+### Patch Changes
+
+- [#89](https://github.com/joepjoosten/odata-effect/pull/89) [`427aa0a`](https://github.com/joepjoosten/odata-effect/commit/427aa0a0795a4538daf184b5b9c7e30c632b78b9) Thanks [@joepjoosten](https://github.com/joepjoosten)! - Update Effect and the associated platform and test packages to 4.2.1.
+  Generated packages use Effect 4.2.1 and require the matching core and promise releases.
+- Updated dependencies [[`427aa0a`](https://github.com/joepjoosten/odata-effect/commit/427aa0a0795a4538daf184b5b9c7e30c632b78b9)]:
+  - @odata-effect/odata-effect@1.3.4
+
 ## 4.0.12
 
 ### Patch Changes

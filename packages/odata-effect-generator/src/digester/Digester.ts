@@ -565,7 +565,7 @@ const digestNavigationProperty = (
       name,
       ...target(edmType),
       isCollection,
-      isNullable: !isCollection && navProp.$.Nullable !== "false"
+      isNullable: navProp.$.Nullable !== "false"
     }
   }
 

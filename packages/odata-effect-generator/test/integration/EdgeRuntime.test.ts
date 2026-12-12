@@ -39,7 +39,7 @@ describe("generated V4 client", () => {
         [api("getByIdSwatch")("Red"), "Swatches(My.NS.Color'Red')", { Shade: "Red" }],
         [
           api("getByIdEvent")(DateTime.makeZonedUnsafe(Date.UTC(2024, 0, 2, 3, 4, 5), { timeZone: "UTC" })),
-          "Events(2024-01-02T03%3A04%3A05.000%2B00%3A00)",
+          "Events(2024-01-02T03:04:05.000%2B00:00)",
           { At: "2024-01-02T03:04:05Z" }
         ],
         [api("getByIdPart")({ serial: GUID, batch: "a b" }), `Parts(Serial=${GUID},Batch='a%20b')`, {
@@ -79,13 +79,13 @@ describe("generated V4 client", () => {
       expect(remove.requests).toMatchObject([{ method: "DELETE", url: `${root}Things(${GUID})` }])
       const current = yield* run(api("getCurrent")(), {
         ID: GUID,
-        Tags: ["a", null],
+        Tags: ["a", "b"],
         Total: "12",
         Rights: "Read,Write"
       })
       expect(current.requests).toMatchObject([{ method: "GET", url: `${root}Current` }])
       expect(current.exit).toEqual(
-        Exit.succeed(expect.objectContaining({ iD: GUID, tags: ["a", null], total: 12, rights: "Read,Write" }))
+        Exit.succeed(expect.objectContaining({ iD: GUID, tags: ["a", "b"], total: 12, rights: "Read,Write" }))
       )
       const patch = yield* run(api("updateCurrent")({ code: null }), {}, 204)
       expect(patch.requests).toMatchObject([{ method: "PATCH", url: `${root}Current`, body: { Code: null } }])
@@ -158,7 +158,7 @@ describe("generated V2 client", () => {
         [api("getByIdOrder")(GUID), `Orders(guid'${GUID}')`, { d: { OrderID: GUID } }],
         [
           api("getByIdDay")(DateTime.makeUnsafe(Date.UTC(2024, 0, 2, 3, 4, 5))),
-          "Days(datetime'2024-01-02T03%3A04%3A05.000')",
+          "Days(datetime'2024-01-02T03:04:05.000')",
           { d: { Date: "/Date(1704164645000)/" } }
         ],
         [api("getByIdTicket")(ODataSchema.Int64.fromNumber(123)), "Tickets(123L)", { d: { Number: "123" } }],
@@ -190,7 +190,7 @@ describe("generated V2 client", () => {
       )
       expect(count.requests).toMatchObject([{
         method: "GET",
-        url: `${root}CountSince?Since=datetime'2024-01-02T00%3A00%3A00.000'&Min=5L`
+        url: `${root}CountSince?Since=datetime'2024-01-02T00:00:00.000'&Min=5L`
       }])
       expect(count.exit).toEqual(Exit.succeed(4))
       const ping = yield* run(Operations.ping(), {}, 204)

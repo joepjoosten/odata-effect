@@ -144,14 +144,9 @@ const generateModelInterface = (type: ComplexTypeModel | EntityTypeModel, dataMo
   `}`
 ]
 
-const elementTsType = (prop: PropertyModel): string =>
-  prop.isCollection
-    ? `ReadonlyArray<${prop.typeMapping.tsType}${prop.isNullable ? " | null" : ""}>`
-    : prop.typeMapping.tsType
-
 const generatePropertyTypeField = (prop: PropertyModel): string => {
-  const optional = prop.isNullable && !prop.isCollection
-  const tsType = elementTsType(prop)
+  const optional = prop.isNullable && !prop.isKey
+  const tsType = prop.isCollection ? `ReadonlyArray<${prop.typeMapping.tsType}>` : prop.typeMapping.tsType
   return `readonly ${formatObjectKey(prop.name)}${optional ? "?" : ""}: ${
     optional ? `${tsType} | null | undefined` : tsType
   }`
@@ -269,8 +264,7 @@ const generateSchemaFields = (
 ): Array<string> => [
   ...properties.map((prop) => {
     const base = getPropertyBaseSchemaType(prop)
-    // Collections are never null themselves; nullability applies to their elements.
-    const schema = prop.isNullable && !prop.isCollection ? `Schema.optional(Schema.NullOr(${base}))` : base
+    const schema = prop.isNullable && !prop.isKey ? `Schema.optional(Schema.NullOr(${base}))` : base
     return `${formatObjectKey(prop.name)}: ${schema}`
   }),
   ...navigationProperties.map((navProp) =>
@@ -278,16 +272,15 @@ const generateSchemaFields = (
   )
 ]
 
-/** Create and editable inputs: nullable values and collections may be omitted. */
+/** Create and editable inputs: nullable values may be omitted. */
 const getInputPropertySchemaType = (prop: PropertyModel): string => {
   const base = getPropertyBaseSchemaType(prop)
-  if (prop.isCollection) return `Schema.optional(${base})`
   return prop.isNullable ? `Schema.optional(Schema.NullOr(${base}))` : base
 }
 
 const getPartialPropertySchemaType = (prop: PropertyModel): string => {
   const base = getPropertyBaseSchemaType(prop)
-  return prop.isNullable && !prop.isCollection ? `Schema.optional(Schema.NullOr(${base}))` : `Schema.optional(${base})`
+  return prop.isNullable ? `Schema.optional(Schema.NullOr(${base}))` : `Schema.optional(${base})`
 }
 
 const getPropertyBaseSchemaType = (prop: PropertyModel): string => {
@@ -298,8 +291,7 @@ const getPropertyBaseSchemaType = (prop: PropertyModel): string => {
   const element = isIdentifierName(schema)
     ? `Schema.suspend((): Schema.Codec<${prop.typeMapping.tsType}, unknown, never, never> => ${schema})`
     : schema
-  if (!prop.isCollection) return element
-  return `Schema.Array(${prop.isNullable ? `Schema.NullOr(${element})` : element})`
+  return prop.isCollection ? `Schema.Array(${element})` : element
 }
 
 const getNavigationSchemaType = (navProp: NavigationPropertyModel, dataModel: DataModel): string => {

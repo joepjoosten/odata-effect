@@ -238,7 +238,7 @@ Not generated (these operations are skipped): V4 functions with structured or co
 - Namespace prefixes are resolved by URI, so documents using other prefixes than `edmx:`/`m:`/`sap:` work.
 - Schema aliases, `TypeDefinition`s (mapped to their underlying type), inheritance (flattened into derived types), multiple schemas.
 - Flags enums are decoded as comma-separated member lists.
-- Collection properties are required, non-null arrays; elements are nullable when the property is `Nullable`.
+- Nullable properties, including collection properties, decode as optional and nullable (`ReadonlyArray<T> | null | undefined` for collections). Navigation properties are always optional, because they are only present when expanded.
 
 ### Name resolution
 

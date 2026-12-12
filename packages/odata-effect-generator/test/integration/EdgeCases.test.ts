@@ -103,6 +103,19 @@ describe("edge-case metadata", () => {
       })
     }))
 
+  it.effect("keeps the established collection shape and merges imports per module", () =>
+    Effect.gen(function*() {
+      const model = yield* digest(fixture("edge-v4.xml"))
+      const derived = sources(model)["Models.Derived.ts"]
+      // Collections decode as optional, nullable arrays with non-null elements, as in earlier releases.
+      expect(derived).toContain("readonly tags?: ReadonlyArray<string> | null | undefined")
+      expect(derived).toContain("tags: Schema.optional(Schema.NullOr(Schema.Array(Schema.String)))")
+      expect(derived).toMatch(/parts: Schema\.optional\(Schema\.NullOr\(Schema\.Array\(/)
+      const order = sources(yield* digest(fixture("edge-v2.xml")))["Models.Order.ts"]
+      expect(order).toContain("import { OData, ODataSchema } from \"@odata-effect/odata-effect\"")
+      expect(order.match(/from "@odata-effect\/odata-effect"/g)).toHaveLength(1)
+    }))
+
   it.effect("allocates unique, valid identifiers and keeps valid names unchanged", () =>
     Effect.gen(function*() {
       const model = yield* digest(fixture("edge-v4.xml"))

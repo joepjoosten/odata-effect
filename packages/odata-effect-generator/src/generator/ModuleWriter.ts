@@ -110,14 +110,24 @@ export const usesName = (body: string, name: string): boolean =>
  * @since 1.4.0
  * @category imports
  */
-export const namespaceImports = (body: string, imports: ReadonlyArray<NamespaceImport>): Array<string> =>
-  imports
-    .filter(({ name }) => usesName(body, name))
-    .map(({ from, name, named, typeOnly }) =>
-      named
-        ? `import ${typeOnly ? "type " : ""}{ ${name} } from "${from}"`
-        : `import ${typeOnly ? "type " : ""}* as ${name} from "${from}"`
-    )
+export const namespaceImports = (body: string, imports: ReadonlyArray<NamespaceImport>): Array<string> => {
+  // Named imports from the same module (and of the same kind) share one statement,
+  // rendered at the position of the first of them.
+  const statements: Array<
+    { readonly from: string; readonly typeOnly: boolean; readonly names?: Array<string>; readonly namespace?: string }
+  > = []
+  for (const { from, name, named, typeOnly = false } of imports) {
+    if (!usesName(body, name)) continue
+    const group = named
+      ? statements.find((statement) => statement.names && statement.from === from && statement.typeOnly === typeOnly)
+      : undefined
+    if (group) group.names!.push(name)
+    else statements.push(named ? { from, typeOnly, names: [name] } : { from, typeOnly, namespace: name })
+  }
+  return statements.map(({ from, names, namespace, typeOnly }) =>
+    `import ${typeOnly ? "type " : ""}${names ? `{ ${names.join(", ")} }` : `* as ${namespace}`} from "${from}"`
+  )
+}
 
 /**
  * Collects references to generated model symbols and renders their imports,

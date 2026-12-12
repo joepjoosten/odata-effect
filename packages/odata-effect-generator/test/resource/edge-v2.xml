@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Edge cases for OData V2 code generation. Prefixes are non-standard on purpose. -->
+<x:Edmx Version="1.0" xmlns:x="http://schemas.microsoft.com/ado/2007/06/edmx">
+  <x:DataServices xmlns:meta="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" meta:DataServiceVersion="2.0">
+    <Schema Namespace="Edge.V2" Alias="self" xmlns="http://schemas.microsoft.com/ado/2008/09/edm" xmlns:s="http://www.sap.com/Protocols/SAPData">
+      <EntityType Name="Order">
+        <Key><PropertyRef Name="OrderID"/></Key>
+        <Property Name="OrderID" Type="Edm.Guid" Nullable="false"/>
+        <Property Name="Created" Type="Edm.DateTime" s:creatable="false" s:updatable="false"/>
+        <Property Name="Amount" Type="Edm.Decimal" Precision="10" Scale="2"/>
+        <Property Name="Count" Type="Edm.Int64"/>
+        <NavigationProperty Name="Lines" Relationship="self.OrderLines" FromRole="Order" ToRole="Line"/>
+      </EntityType>
+      <EntityType Name="Line">
+        <Key><PropertyRef Name="OrderID"/><PropertyRef Name="Pos"/></Key>
+        <Property Name="OrderID" Type="Edm.Guid" Nullable="false"/>
+        <Property Name="Pos" Type="Edm.Int32" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Day">
+        <Key><PropertyRef Name="Date"/></Key>
+        <Property Name="Date" Type="Edm.DateTime" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Ticket">
+        <Key><PropertyRef Name="Number"/></Key>
+        <Property Name="Number" Type="Edm.Int64" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Rate">
+        <Key><PropertyRef Name="Value"/></Key>
+        <Property Name="Value" Type="Edm.Decimal" Nullable="false"/>
+      </EntityType>
+      <Association Name="OrderLines">
+        <End Type="self.Order" Multiplicity="1" Role="Order"/>
+        <End Type="self.Line" Multiplicity="*" Role="Line"/>
+      </Association>
+      <EntityContainer Name="EdgeV2Service" meta:IsDefaultEntityContainer="true">
+        <EntitySet Name="Orders" EntityType="self.Order"/>
+        <EntitySet Name="Lines" EntityType="self.Line"/>
+        <EntitySet Name="Days" EntityType="self.Day"/>
+        <EntitySet Name="Tickets" EntityType="self.Ticket"/>
+        <EntitySet Name="Rates" EntityType="self.Rate"/>
+        <AssociationSet Name="OrderLinesSet" Association="self.OrderLines">
+          <End EntitySet="Orders" Role="Order"/>
+          <End EntitySet="Lines" Role="Line"/>
+        </AssociationSet>
+        <FunctionImport Name="Release" ReturnType="self.Order" EntitySet="Orders" meta:HttpMethod="POST">
+          <Parameter Name="OrderID" Type="Edm.Guid" Mode="In"/>
+        </FunctionImport>
+        <FunctionImport Name="CountSince" ReturnType="Edm.Int32" meta:HttpMethod="GET">
+          <Parameter Name="Since" Type="Edm.DateTime" Mode="In"/>
+          <Parameter Name="Min" Type="Edm.Int64" Mode="In"/>
+        </FunctionImport>
+        <FunctionImport Name="Ping" meta:HttpMethod="POST"/>
+        <FunctionImport Name="delete" ReturnType="Edm.Boolean" meta:HttpMethod="POST"/>
+      </EntityContainer>
+    </Schema>
+  </x:DataServices>
+</x:Edmx>

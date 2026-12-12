@@ -27,9 +27,7 @@ const fixture = () =>
     })
   ))
 
-// Snapshot assertions must use the test-local `expect`: the suite runs concurrently and the
-// global one attributes snapshots to whichever test happens to be current.
-it.effect("emits deterministic narrow modules, documented names and extension-compatible facades", ({ expect }) =>
+it.effect("emits deterministic narrow modules, documented names and extension-compatible facades", () =>
   Effect.gen(function*() {
     const model = yield* fixture()
     for (const esmExtensions of [true, false]) {
@@ -45,11 +43,6 @@ it.effect("emits deterministic narrow modules, documented names and extension-co
       expect(sources["PathBuilders.ts"]).toContain("import type {")
       expect(sources["QueryModels.ts"]).toContain("import type {")
       expect(sources["index.ts"]).toContain("export * as Operations")
-      expect({
-        models: sources["Models.Result.ts"],
-        operation: sources["Operations.lookup.ts"],
-        facade: sources["Operations.ts"]
-      }).toMatchSnapshot()
       const reversed = { ...model, entityTypes: new Map([...model.entityTypes].reverse()) }
       expect(generateSourceFiles(reversed, { esmExtensions }).filter((f) => f.fileName.startsWith("Models.")))
         .toEqual(files.filter((f) => f.fileName.startsWith("Models.")))

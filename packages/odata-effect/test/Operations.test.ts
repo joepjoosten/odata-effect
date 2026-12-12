@@ -196,7 +196,7 @@ describe("Operations", () => {
           expect(result.name).toBe("Test")
         }))
 
-      it.effect("includes the response body when a function import fails", () => {
+      it.effect("turns SAP error payloads into SapError with status and body", () => {
         const responseBody = JSON.stringify({
           error: {
             code: "SAP/404",
@@ -221,13 +221,14 @@ describe("Operations", () => {
             { ProductID: "missing" }
           ).pipe(Effect.flip)
 
-          expect(result._tag).toBe("ODataError")
-          if (result._tag !== "ODataError") {
-            throw new Error(`Expected ODataError, got ${result._tag}`)
+          expect(result._tag).toBe("SapError")
+          if (result._tag !== "SapError") {
+            throw new Error(`Expected SapError, got ${result._tag}`)
           }
+          expect(result.code).toBe("SAP/404")
+          expect(result.message).toBe("Account not found")
           expect(result.status).toBe(404)
           expect(result.responseBody).toBe(responseBody)
-          expect(result.message).toContain(responseBody)
         })
       })
     })

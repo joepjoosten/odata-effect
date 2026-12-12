@@ -3,6 +3,7 @@ import * as BigDecimal from "effect/BigDecimal"
 import * as DateTime from "effect/DateTime"
 import * as Duration from "effect/Duration"
 import * as Schema from "effect/Schema"
+import * as ODataSchema from "../src/ODataSchema.js"
 import {
   Int64,
   ODataBinary,
@@ -47,17 +48,29 @@ describe("ODataSchema", () => {
   })
 
   describe("V2 DateTimeOffset", () => {
-    it("decodes /Date(millis+offset)/ format to DateTime.Zoned", () => {
-      const result = Schema.decodeSync(ODataV2DateTimeOffset)("/Date(1672531199000+0530)/")
-      expect(DateTime.isDateTime(result)).toBe(true)
-      expect(DateTime.isZoned(result)).toBe(true)
-    })
+    // [MS-ODATA]: the offset of /Date(ticks±offset)/ is a number of minutes, not HHMM.
+    for (
+      const [wire, offsetMinutes] of [
+        ["/Date(0+0120)/", 120],
+        ["/Date(0+0330)/", 330],
+        ["/Date(0-0300)/", -300],
+        ["/Date(0)/", 0]
+      ] as const
+    ) {
+      it(`decodes ${wire} with an offset of ${offsetMinutes} minutes`, () => {
+        const result = Schema.decodeSync(ODataV2DateTimeOffset)(wire)
+        expect(DateTime.isZoned(result)).toBe(true)
+        expect(DateTime.toEpochMillis(result)).toBe(0)
+        expect(DateTime.zonedOffset(result)).toBe(offsetMinutes * 60_000)
+      })
+    }
 
-    it("encodes DateTime.Zoned to /Date(millis+offset)/ format", () => {
+    it("encodes the offset in minutes and round-trips", () => {
       const utc = DateTime.makeUnsafe(1672531199000)
       const zoned = DateTime.setZone(utc, DateTime.zoneMakeOffset(5.5 * 60 * 60 * 1000))
-      const result = Schema.encodeSync(ODataV2DateTimeOffset)(zoned)
-      expect(result).toBe("/Date(1672531199000+0530)/")
+      const wire = Schema.encodeSync(ODataV2DateTimeOffset)(zoned)
+      expect(wire).toBe("/Date(1672531199000+0330)/")
+      expect(DateTime.zonedOffset(Schema.decodeSync(ODataV2DateTimeOffset)(wire))).toBe(5.5 * 60 * 60 * 1000)
     })
   })
 
@@ -208,5 +221,34 @@ describe("ODataSchema", () => {
       const result = Schema.decodeSync(ODataBinary)(binary)
       expect(result).toBe(binary)
     })
+  })
+})
+
+describe("strict numeric and date parsing", () => {
+  const rejects = <A, I>(schema: Schema.Codec<A, I>, input: unknown) =>
+    expect(() => Schema.decodeUnknownSync(schema)(input)).toThrow()
+
+  it("ODataV2Number rejects trailing garbage and accepts numbers and OData special values", () => {
+    rejects(ODataSchema.ODataV2Number, "12abc")
+    expect(Schema.decodeUnknownSync(ODataSchema.ODataV2Number)("1.5E+01")).toBe(15)
+    expect(Schema.decodeUnknownSync(ODataSchema.ODataV2Number)(7)).toBe(7)
+    expect(Schema.decodeUnknownSync(ODataSchema.ODataV2Number)("INF")).toBe(Infinity)
+  })
+
+  it("ODataV2Int64 rejects fractions", () => {
+    rejects(ODataSchema.ODataV2Int64, "1.5")
+    expect(ODataSchema.Int64.format(Schema.decodeUnknownSync(ODataSchema.ODataV2Int64)("-9007199254740993")))
+      .toBe("-9007199254740993")
+  })
+
+  it("ODataV4Date rejects dates that would roll over", () => {
+    rejects(ODataSchema.ODataV4Date, "2022-02-30")
+    rejects(ODataSchema.ODataV4Date, "2022-2-3")
+  })
+
+  it("ODataV4Number accepts IEEE754Compatible strings", () => {
+    expect(Schema.decodeUnknownSync(ODataSchema.ODataV4Number)("12.5")).toBe(12.5)
+    expect(Schema.decodeUnknownSync(ODataSchema.ODataV4Number)(3)).toBe(3)
+    rejects(ODataSchema.ODataV4Number, "3x")
   })
 })

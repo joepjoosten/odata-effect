@@ -14,12 +14,12 @@
  */
 import * as BigDecimal from "effect/BigDecimal"
 import * as DateTime from "effect/DateTime"
-import * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
 import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
 import * as SchemaIssue from "effect/SchemaIssue"
 import * as SchemaTransformation from "effect/SchemaTransformation"
+import { formatIsoDuration, parseIsoDuration } from "./internal/duration.js"
 
 // ============================================================================
 // V2 Date/Time Schemas
@@ -27,78 +27,43 @@ import * as SchemaTransformation from "effect/SchemaTransformation"
 
 /**
  * Regex pattern for OData V2 DateTime format: /Date(millis)/
- * Also handles optional timezone offset: /Date(millis+0000)/ or /Date(millis-0000)/
+ * Also handles an optional timezone offset: /Date(millis+0060)/ or /Date(millis-0300)/
  */
-const V2_DATE_PATTERN = /^\/Date\((-?\d+)([+-]\d{4})?\)\/$/
+const V2_DATE_PATTERN = /^\/Date\((-?\d+)(?:([+-])(\d+))?\)\/$/
 
 /**
- * Parse timezone offset string (+0530 or -0800) to milliseconds.
+ * Convert the offset of the V2 JSON `/Date(ticks±offset)/` format to milliseconds.
+ *
+ * Per [MS-ODATA] the offset is expressed in **minutes** (e.g. `+0120` is two hours),
+ * not as `HHMM`.
  */
-const parseTimezoneOffset = (offsetStr: string): number => {
-  const sign = offsetStr[0] === "-" ? -1 : 1
-  const hours = parseInt(offsetStr.slice(1, 3), 10)
-  const minutes = parseInt(offsetStr.slice(3, 5), 10)
-  return sign * (hours * 60 + minutes) * 60 * 1000
-}
+const parseTimezoneOffset = (sign: string, minutes: string): number =>
+  (sign === "-" ? -1 : 1) * parseInt(minutes, 10) * 60 * 1000
 
 /**
- * Format timezone offset in milliseconds to +HHMM format.
+ * Format a timezone offset in milliseconds as the V2 JSON `±mmmm` minute offset.
  */
 const formatTimezoneOffset = (offsetMs: number): string => {
   const sign = offsetMs >= 0 ? "+" : "-"
-  const absMs = Math.abs(offsetMs)
-  const hours = Math.floor(absMs / (60 * 60 * 1000))
-  const minutes = Math.floor((absMs % (60 * 60 * 1000)) / (60 * 1000))
-  return `${sign}${hours.toString().padStart(2, "0")}${minutes.toString().padStart(2, "0")}`
+  const minutes = Math.round(Math.abs(offsetMs) / 60_000)
+  return `${sign}${minutes.toString().padStart(4, "0")}`
 }
 
-const parseIsoDuration = (value: string): Option.Option<Duration.Duration> => {
-  const match = value.match(
-    /^(-)?P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$/
-  )
+const NUMBER_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const INTEGER_PATTERN = /^[+-]?\d+$/
 
-  if (!match) {
-    return Option.none()
-  }
-
-  const sign = match[1] ? -1 : 1
-  const days = match[2] ? Number(match[2]) : 0
-  const hours = match[3] ? Number(match[3]) : 0
-  const minutes = match[4] ? Number(match[4]) : 0
-  const seconds = match[5] ? Number(match[5]) : 0
-  const millis = sign * ((((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000)
-
-  return Number.isFinite(millis) ? Option.some(Duration.millis(millis)) : Option.none()
-}
-
-const formatIsoDuration = (duration: Duration.Duration): string => {
-  if (!Duration.isFinite(duration)) {
-    return "PT0S"
-  }
-
-  const totalMillis = Duration.toMillis(duration)
-  const sign = totalMillis < 0 ? "-" : ""
-  let remainingMillis = Math.abs(totalMillis)
-
-  const days = Math.floor(remainingMillis / 86_400_000)
-  remainingMillis -= days * 86_400_000
-
-  const hours = Math.floor(remainingMillis / 3_600_000)
-  remainingMillis -= hours * 3_600_000
-
-  const minutes = Math.floor(remainingMillis / 60_000)
-  remainingMillis -= minutes * 60_000
-
-  const seconds = remainingMillis / 1000
-  const secondText = Number.isInteger(seconds) ? String(seconds) : String(seconds).replace(/\.?0+$/, "")
-  const datePart = days > 0 ? `${days}D` : ""
-  const timePart = [
-    hours > 0 ? `${hours}H` : "",
-    minutes > 0 ? `${minutes}M` : "",
-    seconds > 0 || (days === 0 && hours === 0 && minutes === 0) ? `${secondText}S` : ""
-  ].join("")
-
-  return `${sign}P${datePart}${timePart ? `T${timePart}` : ""}`
+/**
+ * Parse a numeric wire value strictly: rejects trailing garbage such as `"12abc"`,
+ * which `parseFloat` would silently accept. `NaN`, `INF` and `-INF` are the
+ * OData spellings of the IEEE 754 special values.
+ */
+const parseNumericLiteral = (input: string | number): number | undefined => {
+  if (typeof input === "number") return input
+  const s = input.trim()
+  if (s === "NaN") return NaN
+  if (s === "INF") return Infinity
+  if (s === "-INF") return -Infinity
+  return NUMBER_PATTERN.test(s) ? Number(s) : undefined
 }
 
 const fail = (input: unknown, message: string) =>
@@ -173,7 +138,7 @@ export const ODataV2DateTimeOffset = transformOrFail(
       const match = s.match(V2_DATE_PATTERN)
       if (match) {
         const millis = parseInt(match[1], 10)
-        const offsetMs = match[2] ? parseTimezoneOffset(match[2]) : 0
+        const offsetMs = match[2] ? parseTimezoneOffset(match[2], match[3]) : 0
         const utc = DateTime.makeUnsafe(millis)
         const zoned = DateTime.setZone(utc, DateTime.zoneMakeOffset(offsetMs))
         return Effect.succeed(zoned)
@@ -249,12 +214,12 @@ export const ODataV2Time = transformOrFail(
  * @category V2 schemas
  */
 export const ODataV2Number = transformOrFail(
-  Schema.String,
+  Schema.Union([Schema.String, Schema.Number]),
   Schema.Number,
   {
     decode: (s) => {
-      const n = parseFloat(s)
-      if (isNaN(n)) {
+      const n = parseNumericLiteral(s)
+      if (n === undefined) {
         return fail(s, `Invalid number format: ${s}`)
       }
       return Effect.succeed(n)
@@ -343,7 +308,7 @@ export const ODataV2Int64 = transformOrFail(
   Int64Schema,
   {
     decode: (s) => {
-      const bd = BigDecimal.fromString(s)
+      const bd = INTEGER_PATTERN.test(s.trim()) ? BigDecimal.fromString(s.trim()) : Option.none()
       if (Option.isNone(bd)) {
         return fail(s, `Invalid Int64 format: ${s}`)
       }
@@ -431,8 +396,9 @@ export const ODataV4Date = transformOrFail(
   Schema.DateTimeUtc,
   {
     decode: (s) => {
-      const dt = DateTime.make(`${s}T00:00:00Z`)
-      if (Option.isNone(dt)) {
+      const dt = /^\d{4}-\d{2}-\d{2}$/.test(s) ? DateTime.make(`${s}T00:00:00Z`) : Option.none()
+      // Reject dates that JavaScript would silently roll over (e.g. 2022-02-30 → 2022-03-02)
+      if (Option.isNone(dt) || DateTime.formatIsoDate(dt.value) !== s) {
         return fail(s, `Invalid OData V4 Date format: ${s}`)
       }
       return Effect.succeed(dt.value)
@@ -474,6 +440,31 @@ export const ODataV4Duration = transformOrFail(
       return Effect.succeed(duration.value)
     },
     encode: (d) => Effect.succeed(formatIsoDuration(d))
+  }
+)
+
+/**
+ * OData V4 numeric schema for Int64 and Decimal.
+ *
+ * V4 services send these as JSON numbers by default, but as strings when the
+ * client or server uses `IEEE754Compatible=true`. This schema accepts both and
+ * decodes to a JavaScript number; it encodes to a JSON number.
+ *
+ * @since 1.4.0
+ * @category V4 schemas
+ */
+export const ODataV4Number = transformOrFail(
+  Schema.Union([Schema.Number, Schema.String]),
+  Schema.Number,
+  {
+    decode: (s) => {
+      const n = parseNumericLiteral(s)
+      if (n === undefined) {
+        return fail(s, `Invalid number format: ${s}`)
+      }
+      return Effect.succeed(n)
+    },
+    encode: (n) => Effect.succeed(n)
   }
 )
 

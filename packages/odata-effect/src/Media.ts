@@ -4,16 +4,30 @@
  * Provides functionality for working with OData media entities (binary content).
  * Supports both V2 and V4 media handling.
  *
+ * Paths are relative to the service root (a leading `/` is stripped); absolute
+ * URLs are requested as-is. Requests go through the shared OData client
+ * pipeline: `sap-client` is added when configured, and PUT/DELETE are tunneled
+ * through POST (`X-HTTP-Method`) when `useTunneling` is set.
+ *
+ * Errors: failed requests produce `ODataError` (V2: `SapError` for SAP Gateway
+ * error payloads) carrying the HTTP `status` and `responseBody`; undecodable
+ * response bodies produce `ParseError`.
+ *
  * @since 1.0.0
  */
 import * as Effect from "effect/Effect"
-import type { HttpClientError } from "effect/http"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { type HttpClient, type HttpClientError, HttpClientRequest, type HttpClientResponse } from "effect/http"
 import * as Schema from "effect/Schema"
 import type * as Stream from "effect/Stream"
 import type { ODataClientConfigService } from "./Config.js"
-import type { ParseError } from "./Errors.js"
-import { ODataError } from "./Errors.js"
+import { catchODataError, catchODataV4Error, type ODataError, type ParseError, type SapError } from "./Errors.js"
+import {
+  applyIfMatch,
+  decodeJsonBody,
+  makeODataHttpClient,
+  makeWriteRequest,
+  type ODataVersion
+} from "./internal/client.js"
 
 // ============================================================================
 // Media Types
@@ -44,10 +58,10 @@ export type MediaContentType =
  * @category models
  */
 export interface MediaDownloadOptions {
-  /** Expected content type (for validation) */
-  readonly contentType: MediaContentType | undefined
+  /** Expected content type, sent as `Accept` (defaults to `*\/*`) */
+  readonly contentType?: MediaContentType | undefined
   /** Custom headers to include */
-  readonly headers: Record<string, string> | undefined
+  readonly headers?: Record<string, string> | undefined
 }
 
 /**
@@ -59,12 +73,29 @@ export interface MediaDownloadOptions {
 export interface MediaUploadOptions {
   /** Content type of the uploaded media */
   readonly contentType: MediaContentType
-  /** Custom headers to include */
-  readonly headers: Record<string, string> | undefined
-  /** Slug header for filename (V2) */
-  readonly slug: string | undefined
-  /** Content-ID for batch operations */
-  readonly contentId: string | undefined
+  /** Custom headers to include (applied last, so they override the generated ones) */
+  readonly headers?: Record<string, string> | undefined
+  /**
+   * File name of the uploaded media. V2 sends it as a percent-encoded `Slug`
+   * header (RFC 5023); V4 as `Content-Disposition` (RFC 6266, with
+   * `filename*=UTF-8''…` for non-ASCII names).
+   */
+  readonly slug?: string | undefined
+  /** Content-ID header */
+  readonly contentId?: string | undefined
+}
+
+/**
+ * Options for media update operations. `slug` and `contentId` are ignored.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export interface MediaUpdateOptions extends MediaUploadOptions {
+  /** ETag for optimistic concurrency, sent as `If-Match` */
+  readonly etag?: string | undefined
+  /** Send `If-Match: *` (overrides `etag`) */
+  readonly forceUpdate?: boolean | undefined
 }
 
 /**
@@ -102,6 +133,160 @@ export interface MediaStreamResult {
 }
 
 // ============================================================================
+// Header encoding
+// ============================================================================
+
+const hex = (byte: number): string => `%${byte.toString(16).toUpperCase().padStart(2, "0")}`
+
+/**
+ * Encode a `Slug` header value (RFC 5023 §9.7): UTF-8 bytes outside printable
+ * ASCII, and `%` itself, are percent-encoded.
+ *
+ * @since 1.4.0
+ * @category utils
+ */
+export const encodeSlug = (slug: string): string =>
+  Array.from(
+    new TextEncoder().encode(slug),
+    (byte) => byte >= 0x20 && byte <= 0x7e && byte !== 0x25 ? String.fromCharCode(byte) : hex(byte)
+  ).join("")
+
+const ATTR_CHAR = /[A-Za-z0-9!#$&+\-.^_`|~]/
+
+/**
+ * Build a `Content-Disposition: attachment` header value for a file name
+ * (RFC 6266). Printable ASCII names are sent as a quoted string with `\` and
+ * `"` escaped; other names additionally get `filename*=UTF-8''…` (RFC 5987)
+ * with an ASCII fallback in `filename`.
+ *
+ * @since 1.4.0
+ * @category utils
+ */
+export const contentDispositionAttachment = (filename: string): string => {
+  const quote = (s: string) => `"${s.replace(/[\\"]/g, "\\$&")}"`
+  if (/^[\x20-\x7e]*$/.test(filename)) return `attachment; filename=${quote(filename)}`
+  const fallback = filename.replace(/[^\x20-\x7e]/gu, "_")
+  const encoded = Array.from(new TextEncoder().encode(filename), (byte) => {
+    const char = String.fromCharCode(byte)
+    return byte < 0x80 && ATTR_CHAR.test(char) ? char : hex(byte)
+  }).join("")
+  return `attachment; filename=${quote(fallback)}; filename*=UTF-8''${encoded}`
+}
+
+// ============================================================================
+// Shared implementation
+// ============================================================================
+
+const withHeaders = (
+  request: HttpClientRequest.HttpClientRequest,
+  headers: Record<string, string> | undefined
+): HttpClientRequest.HttpClientRequest => headers ? HttpClientRequest.setHeaders(request, headers) : request
+
+const responseMetadata = (response: HttpClientResponse.HttpClientResponse) => {
+  const length = Number.parseInt(response.headers["content-length"] ?? "", 10)
+  return {
+    contentType: response.headers["content-type"] ?? "application/octet-stream",
+    contentLength: Number.isNaN(length) ? undefined : length,
+    etag: response.headers["etag"]
+  }
+}
+
+const downloadRequest = (path: string, options: MediaDownloadOptions | undefined) =>
+  withHeaders(
+    HttpClientRequest.get(path).pipe(HttpClientRequest.setHeader("Accept", options?.contentType ?? "*/*")),
+    options?.headers
+  )
+
+const download = (
+  version: ODataVersion,
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  path: string,
+  options: MediaDownloadOptions | undefined
+) =>
+  Effect.gen(function*() {
+    const response = yield* makeODataHttpClient(config, client, version).execute(downloadRequest(path, options))
+    const buffer = yield* response.arrayBuffer
+    return { data: new Uint8Array(buffer), ...responseMetadata(response) } satisfies MediaDownloadResult
+  })
+
+const stream = (
+  version: ODataVersion,
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  path: string,
+  options: MediaDownloadOptions | undefined
+) =>
+  Effect.map(
+    makeODataHttpClient(config, client, version).execute(downloadRequest(path, options)),
+    (response): MediaStreamResult => ({ stream: response.stream, ...responseMetadata(response) })
+  )
+
+const upload = <A, I, R>(
+  version: ODataVersion,
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  path: string,
+  data: Uint8Array,
+  options: MediaUploadOptions,
+  responseSchema: Schema.Codec<A, I, R> | undefined
+) =>
+  Effect.gen(function*() {
+    let request = HttpClientRequest.post(path).pipe(
+      HttpClientRequest.setHeader("Accept", "application/json"),
+      HttpClientRequest.bodyUint8Array(data, options.contentType)
+    )
+    if (options.slug !== undefined) {
+      request = version === "V2"
+        ? HttpClientRequest.setHeader(request, "Slug", encodeSlug(options.slug))
+        : HttpClientRequest.setHeader(request, "Content-Disposition", contentDispositionAttachment(options.slug))
+    }
+    if (options.contentId !== undefined) {
+      request = HttpClientRequest.setHeader(request, "Content-ID", options.contentId)
+    }
+    const response = yield* makeODataHttpClient(config, client, version).execute(
+      withHeaders(request, options.headers)
+    )
+    if (responseSchema === undefined) return undefined
+    if (version === "V4") {
+      return yield* decodeJsonBody(response, responseSchema, "Failed to parse media upload response")
+    }
+    const result = yield* decodeJsonBody(
+      response,
+      Schema.Struct({ d: responseSchema }),
+      "Failed to parse media upload response"
+    )
+    return result.d
+  })
+
+const update = (
+  version: ODataVersion,
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  path: string,
+  data: Uint8Array,
+  options: MediaUpdateOptions
+) => {
+  const request = applyIfMatch(makeWriteRequest(config, "PUT", path), options).pipe(
+    HttpClientRequest.bodyUint8Array(data, options.contentType)
+  )
+  return Effect.asVoid(makeODataHttpClient(config, client, version).execute(withHeaders(request, options.headers)))
+}
+
+const remove = (
+  version: ODataVersion,
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  path: string,
+  etag: string | undefined
+) =>
+  Effect.asVoid(
+    makeODataHttpClient(config, client, version).execute(
+      applyIfMatch(makeWriteRequest(config, "DELETE", path), { etag })
+    )
+  )
+
+// ============================================================================
 // V2 Media Operations
 // ============================================================================
 
@@ -121,45 +306,8 @@ export const getMediaV2 = (
   config: ODataClientConfigService,
   path: string,
   options?: MediaDownloadOptions
-): Effect.Effect<MediaDownloadResult, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", options?.contentType ?? "*/*")
-    )
-
-    if (options?.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-
-    const data = yield* response.arrayBuffer.pipe(
-      Effect.map((buffer) => new Uint8Array(buffer))
-    )
-
-    const contentType = response.headers["content-type"] ?? "application/octet-stream"
-    const contentLengthHeader = response.headers["content-length"]
-    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined
-    const etag = response.headers["etag"]
-
-    return {
-      data,
-      contentType,
-      contentLength,
-      etag
-    }
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "Media download failed", cause: error })))
-  )
-}
+): Effect.Effect<MediaDownloadResult, SapError | ODataError> =>
+  download("V2", client, config, path, options).pipe(catchODataError("Media download failed"))
 
 /**
  * Download media content as a stream from an OData V2 entity.
@@ -172,44 +320,13 @@ export const getMediaStreamV2 = (
   config: ODataClientConfigService,
   path: string,
   options?: MediaDownloadOptions
-): Effect.Effect<MediaStreamResult, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", options?.contentType ?? "*/*")
-    )
-
-    if (options?.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-
-    const contentType = response.headers["content-type"] ?? "application/octet-stream"
-    const contentLengthHeader = response.headers["content-length"]
-    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined
-    const etag = response.headers["etag"]
-
-    return {
-      stream: response.stream,
-      contentType,
-      contentLength,
-      etag
-    }
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "Media stream failed", cause: error })))
-  )
-}
+): Effect.Effect<MediaStreamResult, SapError | ODataError> =>
+  stream("V2", client, config, path, options).pipe(catchODataError("Media stream failed"))
 
 /**
- * Upload media content to an OData V2 entity.
+ * Upload media content to an OData V2 entity (POST to the entity set).
+ * When `responseSchema` is given the created entity is decoded from the
+ * `{ d: … }` response.
  *
  * @since 1.0.0
  * @category operations
@@ -224,58 +341,19 @@ export const getMediaStreamV2 = (
  * )
  * ```
  */
-export const uploadMediaV2 = <A, I, R>(
+export const uploadMediaV2 = <A = void, I = never, R = never>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
   path: string,
   data: Uint8Array,
   options: MediaUploadOptions,
   responseSchema?: Schema.Codec<A, I, R>
-): Effect.Effect<A | void, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    // Set Content-Type AFTER bodyUint8Array since it sets a default Content-Type
-    let request = HttpClientRequest.post(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.bodyUint8Array(data),
-      HttpClientRequest.setHeader("Content-Type", options.contentType)
-    )
-
-    if (options.slug) {
-      request = request.pipe(HttpClientRequest.setHeader("Slug", options.slug))
-    }
-
-    if (options.contentId) {
-      request = request.pipe(HttpClientRequest.setHeader("Content-ID", options.contentId))
-    }
-
-    if (options.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-
-    if (responseSchema) {
-      const wrappedSchema = Schema.Struct({ d: responseSchema })
-      const result = yield* HttpClientResponse.schemaBodyJson(wrappedSchema)(response)
-      return result.d
-    }
-
-    return undefined as void
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "Media upload failed", cause: error })))
-  )
-}
+): Effect.Effect<A | void, ParseError | SapError | ODataError, R> =>
+  upload("V2", client, config, path, data, options, responseSchema).pipe(catchODataError("Media upload failed"))
 
 /**
- * Update media content of an existing OData V2 entity.
+ * Update media content of an existing OData V2 entity (PUT, tunneled when
+ * `useTunneling` is set).
  *
  * @since 1.0.0
  * @category operations
@@ -285,39 +363,13 @@ export const updateMediaV2 = (
   config: ODataClientConfigService,
   path: string,
   data: Uint8Array,
-  options: MediaUploadOptions & { readonly etag?: string }
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    // Set Content-Type AFTER bodyUint8Array since it sets a default Content-Type
-    let request = HttpClientRequest.put(url).pipe(
-      HttpClientRequest.bodyUint8Array(data),
-      HttpClientRequest.setHeader("Content-Type", options.contentType)
-    )
-
-    if (options.etag) {
-      request = request.pipe(HttpClientRequest.setHeader("If-Match", options.etag))
-    }
-
-    if (options.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "Media update failed", cause: error })))
-  )
-}
+  options: MediaUpdateOptions
+): Effect.Effect<void, SapError | ODataError> =>
+  update("V2", client, config, path, data, options).pipe(catchODataError("Media update failed"))
 
 /**
- * Delete media content from an OData V2 entity.
+ * Delete media content from an OData V2 entity (DELETE, tunneled when
+ * `useTunneling` is set).
  *
  * @since 1.0.0
  * @category operations
@@ -327,25 +379,8 @@ export const deleteMediaV2 = (
   config: ODataClientConfigService,
   path: string,
   etag?: string
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.delete(url)
-
-    if (etag) {
-      request = request.pipe(HttpClientRequest.setHeader("If-Match", etag))
-    }
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "Media delete failed", cause: error })))
-  )
-}
+): Effect.Effect<void, SapError | ODataError> =>
+  remove("V2", client, config, path, etag).pipe(catchODataError("Media delete failed"))
 
 // ============================================================================
 // V4 Media Operations
@@ -362,46 +397,8 @@ export const getMediaV4 = (
   config: ODataClientConfigService,
   path: string,
   options?: MediaDownloadOptions
-): Effect.Effect<MediaDownloadResult, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", options?.contentType ?? "*/*"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    if (options?.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-
-    const data = yield* response.arrayBuffer.pipe(
-      Effect.map((buffer) => new Uint8Array(buffer))
-    )
-
-    const contentType = response.headers["content-type"] ?? "application/octet-stream"
-    const contentLengthHeader = response.headers["content-length"]
-    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined
-    const etag = response.headers["etag"]
-
-    return {
-      data,
-      contentType,
-      contentLength,
-      etag
-    }
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "V4 media download failed", cause: error })))
-  )
-}
+): Effect.Effect<MediaDownloadResult, ODataError> =>
+  download("V4", client, config, path, options).pipe(catchODataV4Error("V4 media download failed"))
 
 /**
  * Download media content as a stream from an OData V4 entity.
@@ -414,103 +411,30 @@ export const getMediaStreamV4 = (
   config: ODataClientConfigService,
   path: string,
   options?: MediaDownloadOptions
-): Effect.Effect<MediaStreamResult, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", options?.contentType ?? "*/*"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    if (options?.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-
-    const contentType = response.headers["content-type"] ?? "application/octet-stream"
-    const contentLengthHeader = response.headers["content-length"]
-    const contentLength = contentLengthHeader ? parseInt(contentLengthHeader, 10) : undefined
-    const etag = response.headers["etag"]
-
-    return {
-      stream: response.stream,
-      contentType,
-      contentLength,
-      etag
-    }
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "V4 media stream failed", cause: error })))
-  )
-}
+): Effect.Effect<MediaStreamResult, ODataError> =>
+  stream("V4", client, config, path, options).pipe(catchODataV4Error("V4 media stream failed"))
 
 /**
- * Upload media content to an OData V4 entity.
+ * Upload media content to an OData V4 entity (POST to the entity set).
+ * When `responseSchema` is given the created entity is decoded from the
+ * response body.
  *
  * @since 1.0.0
  * @category operations
  */
-export const uploadMediaV4 = <A, I, R>(
+export const uploadMediaV4 = <A = void, I = never, R = never>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
   path: string,
   data: Uint8Array,
   options: MediaUploadOptions,
   responseSchema?: Schema.Codec<A, I, R>
-): Effect.Effect<A | void, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    // Set Content-Type AFTER bodyUint8Array since it sets a default Content-Type
-    let request = HttpClientRequest.post(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0"),
-      HttpClientRequest.bodyUint8Array(data),
-      HttpClientRequest.setHeader("Content-Type", options.contentType)
-    )
-
-    if (options.slug) {
-      request = request.pipe(
-        HttpClientRequest.setHeader("Content-Disposition", `attachment; filename="${options.slug}"`)
-      )
-    }
-
-    if (options.contentId) {
-      request = request.pipe(HttpClientRequest.setHeader("Content-ID", options.contentId))
-    }
-
-    if (options.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-
-    if (responseSchema) {
-      const result = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-      return result
-    }
-
-    return undefined as void
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "V4 media upload failed", cause: error })))
-  )
-}
+): Effect.Effect<A | void, ParseError | ODataError, R> =>
+  upload("V4", client, config, path, data, options, responseSchema).pipe(catchODataV4Error("V4 media upload failed"))
 
 /**
- * Update media content of an existing OData V4 entity.
+ * Update media content of an existing OData V4 entity (PUT, tunneled when
+ * `useTunneling` is set).
  *
  * @since 1.0.0
  * @category operations
@@ -520,40 +444,13 @@ export const updateMediaV4 = (
   config: ODataClientConfigService,
   path: string,
   data: Uint8Array,
-  options: MediaUploadOptions & { readonly etag?: string }
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    // Set Content-Type AFTER bodyUint8Array since it sets a default Content-Type
-    let request = HttpClientRequest.put(url).pipe(
-      HttpClientRequest.setHeader("OData-Version", "4.0"),
-      HttpClientRequest.bodyUint8Array(data),
-      HttpClientRequest.setHeader("Content-Type", options.contentType)
-    )
-
-    if (options.etag) {
-      request = request.pipe(HttpClientRequest.setHeader("If-Match", options.etag))
-    }
-
-    if (options.headers) {
-      for (const [key, value] of Object.entries(options.headers)) {
-        request = request.pipe(HttpClientRequest.setHeader(key, value))
-      }
-    }
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "V4 media update failed", cause: error })))
-  )
-}
+  options: MediaUpdateOptions
+): Effect.Effect<void, ODataError> =>
+  update("V4", client, config, path, data, options).pipe(catchODataV4Error("V4 media update failed"))
 
 /**
- * Delete media content from an OData V4 entity.
+ * Delete media content from an OData V4 entity (DELETE, tunneled when
+ * `useTunneling` is set).
  *
  * @since 1.0.0
  * @category operations
@@ -563,27 +460,8 @@ export const deleteMediaV4 = (
   config: ODataClientConfigService,
   path: string,
   etag?: string
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${path}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.delete(url).pipe(
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    if (etag) {
-      request = request.pipe(HttpClientRequest.setHeader("If-Match", etag))
-    }
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-  }).pipe(
-    Effect.scoped,
-    Effect.catch((error) => Effect.fail(new ODataError({ message: "V4 media delete failed", cause: error })))
-  )
-}
+): Effect.Effect<void, ODataError> =>
+  remove("V4", client, config, path, etag).pipe(catchODataV4Error("V4 media delete failed"))
 
 // ============================================================================
 // Helper Functions

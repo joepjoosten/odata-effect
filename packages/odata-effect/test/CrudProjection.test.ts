@@ -36,7 +36,7 @@ for (const [version, crud] of [["V2", crudV2], ["V4", crudV4]] as const) {
     Effect.gen(function*() {
       const result = yield* Effect.result(service.getAll({ $select: "ID" }))
       expect(result._tag).toBe("Failure")
-      if (result._tag === "Failure") expect(result.failure._tag).toBe("ParseError")
+      if (result._tag === "Failure") expect(result.failure._tag).toBe("InvalidQueryError")
     }).pipe(
       Effect.provideService(ODataClientConfig, { baseUrl: "https://example.com", servicePath: "/odata/" }),
       Effect.provideService(HttpClient.HttpClient, HttpClient.make(() => Effect.die("unexpected request")))

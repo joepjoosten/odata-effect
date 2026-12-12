@@ -39,11 +39,17 @@
     "generateExports": {
       "include": [
         "**/*.ts"
+      ],
+      "exclude": [
+        "bin.ts"
       ]
     },
     "generateIndex": {
       "include": [
         "**/*.ts"
+      ],
+      "exclude": [
+        "bin.ts"
       ]
     }
   }

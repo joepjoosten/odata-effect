@@ -9,10 +9,10 @@ The core OData operations and generated services return Effect values. This pack
 For Node.js:
 
 ```bash
-pnpm add @odata-effect/odata-effect @odata-effect/odata-effect-promise effect@4.2.1 @effect/platform-node@4.2.1
+pnpm add @odata-effect/odata-effect @odata-effect/odata-effect-promise effect@^4.2.1 @effect/platform-node@^4.2.1
 ```
 
-The runtime is platform-independent. Node.js examples use `@effect/platform-node/NodeHttpClient`; Bun or browser apps should provide the matching Effect HTTP client layer.
+`effect` is a peer dependency. The runtime is platform-independent: Node.js examples use `NodeHttpClient.layerUndici` from `@effect/platform-node/NodeHttpClient`; Bun and browser apps can use `FetchHttpClient.layer` from `effect/http/FetchHttpClient`.
 
 ## Create A Runtime
 
@@ -25,11 +25,21 @@ const runtime = createODataRuntime(
     baseUrl: "https://server.example.com",
     servicePath: "/sap/opu/odata/sap/MY_SERVICE/"
   },
-  NodeHttpClient.layer
+  NodeHttpClient.layerUndici
 )
 ```
 
-`baseUrl` is the protocol and host. `servicePath` is the OData service root and should usually end with `/`.
+`baseUrl` is the protocol and host. `servicePath` is the OData service root. The config also accepts `useTunneling` (send PUT/PATCH/DELETE as POST with `X-HTTP-Method`) and `sapClient` (adds `sap-client` to every request).
+
+For SAP Gateway services that require CSRF tokens on writes, pass `{ csrfProtection: true }` as the third argument:
+
+```typescript
+const runtime = createODataRuntime(
+  { baseUrl: "https://my-sap-host", servicePath: "/sap/opu/odata/sap/MY_SERVICE/", sapClient: "100" },
+  NodeHttpClient.layerUndici,
+  { csrfProtection: true }
+)
+```
 
 Always dispose the runtime when your process, request scope, or test is done:
 
@@ -55,7 +65,7 @@ const runtime = createODataRuntime(
     baseUrl: "https://server.example.com",
     servicePath: "/sap/opu/odata/sap/MY_SERVICE/"
   },
-  NodeHttpClient.layer
+  NodeHttpClient.layerUndici
 )
 
 try {
@@ -89,7 +99,7 @@ const runtime = createODataRuntime(
     baseUrl: "https://server.example.com",
     servicePath: "/sap/opu/odata/sap/MY_SERVICE/"
   },
-  NodeHttpClient.layer
+  NodeHttpClient.layerUndici
 )
 
 try {
@@ -115,15 +125,17 @@ try {
 }
 ```
 
+The rejection value is the Effect failure: `ParseError`, `SapError`, `ODataError` (with `status`, `responseBody`, and for V4 `code`/`details`), `EntityNotFoundError`, `InvalidLiteralError` or `InvalidQueryError`. Check `error._tag` to tell them apart.
+
 If you want Effect's `Exit` value instead of thrown Promise rejections, use `runtime.runPromiseExit(effect)`.
 
 ## API
 
-| Export                                        | Description                                                                            |
-| --------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `createODataRuntime(config, httpClientLayer)` | Creates a managed runtime with OData config and an HTTP client layer.                  |
-| `toPromise(runtime)`                          | Converts an Effect operation into a Promise. Designed for `.pipe(toPromise(runtime))`. |
-| `ODataRuntime`                                | Runtime interface with `runPromise`, `runPromiseExit`, and `dispose`.                  |
+| Export                                                  | Description                                                                                                             |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `createODataRuntime(config, httpClientLayer, options?)` | Creates a managed runtime with OData config and an HTTP client layer. `options.csrfProtection` enables SAP CSRF tokens. |
+| `toPromise(runtime)`                                    | Converts an Effect operation into a Promise. Designed for `.pipe(toPromise(runtime))`.                                  |
+| `ODataRuntime`                                          | Runtime interface with `runPromise`, `runPromiseExit`, and `dispose`.                                                   |
 
 ## License
 

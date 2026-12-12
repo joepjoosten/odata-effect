@@ -73,7 +73,7 @@ const V2_TYPE_MAP: Record<string, TypeMapping> = {
  * - DateTimeOffset: Uses ISO 8601 format → DateTime.Zoned
  * - Date: Uses date-only format (2022-12-31) → DateTime.Utc
  * - Duration: Uses ISO 8601 duration format → Duration.Duration
- * - Numeric types: Sent as actual JSON numbers, not strings
+ * - Numeric types: Sent as JSON numbers; Int64 and Decimal may be strings (IEEE754Compatible)
  */
 const V4_TYPE_MAP: Record<string, TypeMapping> = {
   "Edm.String": { effectSchema: "Schema.String", queryPath: "StringPath", tsType: "string" },
@@ -82,10 +82,11 @@ const V4_TYPE_MAP: Record<string, TypeMapping> = {
   "Edm.SByte": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
   "Edm.Int16": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
   "Edm.Int32": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
-  "Edm.Int64": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
+  // IEEE754Compatible services send Int64 and Decimal as strings.
+  "Edm.Int64": { effectSchema: "ODataSchema.ODataV4Number", queryPath: "NumberPath", tsType: "number" },
   "Edm.Single": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
   "Edm.Double": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
-  "Edm.Decimal": { effectSchema: "Schema.Number", queryPath: "NumberPath", tsType: "number" },
+  "Edm.Decimal": { effectSchema: "ODataSchema.ODataV4Number", queryPath: "NumberPath", tsType: "number" },
   "Edm.Guid": { effectSchema: "ODataSchema.ODataGuid", queryPath: "StringPath", tsType: "string" },
   "Edm.Binary": { effectSchema: "ODataSchema.ODataBinary", queryPath: "StringPath", tsType: "string" },
   "Edm.DateTimeOffset": {
@@ -179,9 +180,9 @@ export const getPrimitiveTypeMapping = (
  * @since 1.0.0
  * @category type-mapping
  */
-export const getComplexTypeMapping = (typeName: string): TypeMapping => ({
+export const getComplexTypeMapping = (typeName: string, queryInterfaceName = `Q${typeName}`): TypeMapping => ({
   effectSchema: typeName,
-  queryPath: `EntityPath<Q${typeName}>`,
+  queryPath: `EntityPath<${queryInterfaceName}>`,
   tsType: typeName
 })
 
@@ -198,28 +199,12 @@ export const getEnumTypeMapping = (typeName: string): TypeMapping => ({
 })
 
 /**
- * Create a type mapping for a navigation property (single entity).
+ * Type mapping for types that cannot be resolved from the metadata.
  *
- * @since 1.0.0
+ * @since 1.4.0
  * @category type-mapping
  */
-export const getNavigationTypeMapping = (typeName: string): TypeMapping => ({
-  effectSchema: `Schema.optional(${typeName})`,
-  queryPath: `EntityPath<Q${typeName}>`,
-  tsType: `${typeName} | undefined`
-})
-
-/**
- * Create a type mapping for a navigation property (collection).
- *
- * @since 1.0.0
- * @category type-mapping
- */
-export const getCollectionNavigationTypeMapping = (typeName: string): TypeMapping => ({
-  effectSchema: `Schema.optional(Schema.Array(${typeName}))`,
-  queryPath: `CollectionPath<Q${typeName}>`,
-  tsType: `ReadonlyArray<${typeName}> | undefined`
-})
+export const getUnknownTypeMapping = (): TypeMapping => UNKNOWN_TYPE
 
 /**
  * Extract the simple type name from a fully qualified name.

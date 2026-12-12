@@ -1,9 +1,25 @@
 /**
  * OData Batch Request Support.
  *
- * Supports OData $batch operations for executing multiple requests in a single HTTP call.
- * - V2: Multipart/mixed format only
- * - V4: Multipart/mixed or JSON format
+ * Supports OData `$batch` operations for executing multiple requests in a single HTTP call.
+ * - V2: multipart/mixed format
+ * - V4: multipart/mixed or JSON format
+ *
+ * **Request URLs.** The `url` of a batch request is relative to the service root.
+ * A leading `/` is stripped (`"/Products"` and `"Products"` are the same request);
+ * absolute URLs (`https://…`) are passed through unchanged.
+ *
+ * **Request ids.** Every request carries an id that is sent as its `Content-ID`
+ * (multipart) or `id` (JSON). Requests without an id get a sequential one
+ * (`"1"`, `"2"`, …, skipping ids already in use); changesets without an id get
+ * `"changeset_1"`, `"changeset_2"`, …. Ids must be unique within a batch.
+ * Responses are matched back to the request ids: by `Content-ID` when the
+ * server echoes it, otherwise by position.
+ *
+ * **Response count.** A batch response must contain one response per request.
+ * Fewer responses are accepted only when one of the returned responses failed
+ * (the service stops processing after the first failure unless
+ * `continueOnError` is set); any other mismatch fails with a `ParseError`.
  *
  * @since 1.0.0
  */
@@ -41,22 +57,22 @@ export * as Config from "./Config.js"
  * @example
  * ```ts
  * import { crud } from "@odata-effect/odata-effect/Crud"
- * import { Product, ProductId, EditableProduct } from "./Models"
+ * import { Product, EditableProduct } from "./Models"
  *
  * export const ProductService = crud({
  *   path: "Products",
  *   schema: Product,
  *   editableSchema: EditableProduct,
- *   idToKey: (id: ProductId) => typeof id === "number"
- *     ? { ID: String(id) }
- *     : { ID: String(id.id) }
+ *   // Key property name → EDM type, for keys that are not plain strings/integers
+ *   keyTypes: { ID: "Edm.Int32" },
+ *   idToKey: (id: number) => ({ ID: id })
  * })
  *
  * // Usage:
  * const products = yield* ProductService.getAll()
  * const product = yield* ProductService.getById(123)
  * const created = yield* ProductService.create({ name: "Widget", price: 9.99 })
- * yield* ProductService.update(123, { price: 12.99 })
+ * yield* ProductService.update(123, { price: 12.99 }, { etag: product.__metadata?.etag })
  * yield* ProductService.delete(123)
  * ```
  *
@@ -67,29 +83,22 @@ export * as Crud from "./Crud.js"
 /**
  * CRUD factory for OData V4 entity services.
  *
- * This module provides a factory function to create type-safe CRUD operations
- * for OData V4 entity sets. Instead of generating duplicate code for each entity,
- * use this factory with your entity schemas.
- *
  * @example
  * ```ts
  * import { crud } from "@odata-effect/odata-effect/CrudV4"
- * import { Person, PersonId, EditablePerson } from "./Models"
+ * import { Person, EditablePerson } from "./Models"
  *
  * export const PersonService = crud({
  *   path: "People",
  *   schema: Person,
  *   editableSchema: EditablePerson,
- *   idToKey: (id: PersonId) => typeof id === "string"
- *     ? { UserName: id }
- *     : { UserName: id.userName }
+ *   idToKey: (userName: string) => ({ UserName: userName })
  * })
  *
  * // Usage:
  * const people = yield* PersonService.getAll()
  * const person = yield* PersonService.getById("russellwhyte")
- * const created = yield* PersonService.create({ firstName: "John", lastName: "Doe" })
- * yield* PersonService.update("russellwhyte", { firstName: "Russell" })
+ * yield* PersonService.update("russellwhyte", { FirstName: "Russell" })
  * yield* PersonService.delete("russellwhyte")
  * ```
  *
@@ -100,6 +109,16 @@ export * as CrudV4 from "./CrudV4.js"
 /**
  * Error types for OData services.
  *
+ * Every operation in this package fails with one of:
+ *
+ * - `ParseError` — the response body could not be decoded with the given schema.
+ * - `SapError` — the service answered with an SAP Gateway (OData V2) error payload.
+ * - `ODataError` — any other failure (transport errors, non-2xx responses, OData V4
+ *   error payloads, request encoding failures). `status`, `code` and `responseBody`
+ *   are filled in whenever the server sent a response.
+ * - `InvalidLiteralError` — a value could not be serialized as an OData literal
+ *   (for example a malformed GUID). Pure helpers throw it; operations fail with it.
+ *
  * @since 1.0.0
  */
 export * as Errors from "./Errors.js"
@@ -109,6 +128,15 @@ export * as Errors from "./Errors.js"
  *
  * Provides functionality for working with OData media entities (binary content).
  * Supports both V2 and V4 media handling.
+ *
+ * Paths are relative to the service root (a leading `/` is stripped); absolute
+ * URLs are requested as-is. Requests go through the shared OData client
+ * pipeline: `sap-client` is added when configured, and PUT/DELETE are tunneled
+ * through POST (`X-HTTP-Method`) when `useTunneling` is set.
+ *
+ * Errors: failed requests produce `ODataError` (V2: `SapError` for SAP Gateway
+ * error payloads) carrying the HTTP `status` and `responseBody`; undecodable
+ * response bodies produce `ParseError`.
  *
  * @since 1.0.0
  */
@@ -159,8 +187,12 @@ export * as ODataSchema from "./ODataSchema.js"
 /**
  * Shared OData URL value formatting for V2 and V4.
  *
- * Used by both QueryBuilder (for $filter expressions) and Operations (for function parameters).
- * Ensures consistent formatting of values in OData URLs.
+ * Used by QueryBuilder (for $filter expressions), Operations (for function
+ * parameters) and entity paths (for keys). Ensures consistent formatting of
+ * values in OData URLs.
+ *
+ * Formatting helpers throw an `InvalidLiteralError` when a value cannot be
+ * represented as a literal of the requested EDM type.
  *
  * @since 1.0.0
  */
@@ -200,7 +232,7 @@ export * as ODataV4 from "./ODataV4.js"
 /**
  * OData Operations - Function Imports and Actions.
  *
- * OData V2: Function Imports (GET or POST based on side effects)
+ * OData V2: Function Imports (GET or POST, as declared by `m:HttpMethod`)
  * OData V4: Functions (GET, no side effects) and Actions (POST, with side effects)
  *
  * @since 1.0.0
@@ -217,3 +249,32 @@ export * as Operations from "./Operations.js"
  * @since 1.0.0
  */
 export * as QueryBuilder from "./QueryBuilder.js"
+
+/**
+ * SAP Gateway specifics: CSRF token handling.
+ *
+ * SAP Gateway rejects modifying requests (POST, PUT, PATCH, MERGE, DELETE,
+ * `$batch`) that do not carry a valid `X-CSRF-Token`. The token is obtained by
+ * sending `X-CSRF-Token: Fetch` on a safe request and is bound to the session
+ * cookies, so in Node.js combine this with a cookie-aware client
+ * (`HttpClient.withCookiesRef`). Browsers keep cookies automatically.
+ *
+ * @example
+ * ```ts
+ * import { Config, Sap } from "@odata-effect/odata-effect"
+ * import * as FetchHttpClient from "effect/http/FetchHttpClient"
+ * import * as Layer from "effect/Layer"
+ *
+ * const ODataLive = Sap.layerCsrfProtection.pipe(
+ *   Layer.provideMerge(FetchHttpClient.layer),
+ *   Layer.provideMerge(Layer.succeed(Config.ODataClientConfig, {
+ *     baseUrl: "https://my-sap-host",
+ *     servicePath: "/sap/opu/odata/sap/MY_SRV/",
+ *     sapClient: "100"
+ *   }))
+ * )
+ * ```
+ *
+ * @since 1.4.0
+ */
+export * as Sap from "./Sap.js"

@@ -26,8 +26,15 @@ try {
     // Test the APIs in this checkout, including changes awaiting a package release.
     const manifestPath = join(output, "package.json")
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"))
-    manifest.dependencies["@odata-effect/odata-effect"] = `file:${tarballs[0]}`
-    manifest.dependencies["@odata-effect/odata-effect-promise"] = `file:${tarballs[1]}`
+    // Generated packages declare the runtime as peer dependencies; install the local tarballs instead.
+    const local = {
+      "@odata-effect/odata-effect": `file:${tarballs[0]}`,
+      "@odata-effect/odata-effect-promise": `file:${tarballs[1]}`
+    }
+    for (const [name, spec] of Object.entries(local)) {
+      if (manifest.peerDependencies) delete manifest.peerDependencies[name]
+      manifest.devDependencies = { ...manifest.devDependencies, [name]: spec }
+    }
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
     run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund"], output)
     run("npm", ["run", "check"], output)

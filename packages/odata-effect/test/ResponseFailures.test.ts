@@ -21,10 +21,10 @@ for (
       ["invalid entity", JSON.stringify(wrap({ ID: "not a number" }))]
     ]
   ) {
-    it.effect(`${version} rejects ${scenario} with the decoding cause preserved`, () =>
+    it.effect(`${version} fails ${scenario} with a ParseError carrying the decoding cause`, () =>
       Effect.gen(function*() {
         const error = yield* api.get("Products(1)", entity).pipe(Effect.flip)
-        expect(error).toMatchObject({ _tag: "ODataError", cause: { _tag: "ParseError" } })
+        expect(error).toMatchObject({ _tag: "ParseError", cause: expect.anything() })
       }).pipe(
         Effect.provideService(ODataClientConfig, config),
         Effect.provideService(

@@ -23,10 +23,13 @@
     "coverage": "vitest --coverage"
   },
   "dependencies": {
-    "@odata-effect/odata-effect": "workspace:*",
-    "effect": "4.2.1"
+    "@odata-effect/odata-effect": "workspace:*"
+  },
+  "peerDependencies": {
+    "effect": "^4.2.1"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.1"
+    "@effect/platform-node": "4.2.1",
+    "effect": "4.2.1"
   }
 }

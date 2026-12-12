@@ -21,7 +21,7 @@ The usual workflow is:
 For a Node.js app using generated clients:
 
 ```bash
-pnpm add @odata-effect/odata-effect @odata-effect/odata-effect-promise effect@4.2.1 @effect/platform-node@4.2.1
+pnpm add @odata-effect/odata-effect @odata-effect/odata-effect-promise effect@^4.2.1 @effect/platform-node@^4.2.1
 pnpm add -D @odata-effect/odata-effect-generator
 ```
 
@@ -53,7 +53,7 @@ const runtime = createODataRuntime(
     baseUrl: "https://server.example.com",
     servicePath: "/sap/opu/odata/sap/MY_SERVICE/"
   },
-  NodeHttpClient.layer
+  NodeHttpClient.layerUndici
 )
 
 try {
@@ -64,7 +64,7 @@ try {
 }
 ```
 
-`baseUrl` is the protocol and host. `servicePath` is the OData service root and should usually end with `/`. Operation paths are relative to that service root, for example `Products` or `Products('123')`.
+`baseUrl` is the protocol and host. `servicePath` is the OData service root. Operation paths are relative to that service root, for example `Products` or `Products('123')`. For SAP Gateway writes, pass `{ csrfProtection: true }` as the third argument of `createODataRuntime` (see the [promise package](./packages/odata-effect-promise)).
 
 ## Manual Client Usage
 
@@ -87,7 +87,7 @@ const Live = Layer.merge(
     baseUrl: "https://server.example.com",
     servicePath: "/sap/opu/odata/sap/MY_SERVICE/"
   }),
-  NodeHttpClient.layer
+  NodeHttpClient.layerUndici
 )
 
 const program = OData.getCollection("Products", Product, { $top: 10 })
@@ -113,7 +113,7 @@ For OData V4 services, use `ODataV4` instead of `OData`.
 pnpm install
 pnpm codegen
 pnpm check
-pnpm test -- --run
+pnpm vitest run
 pnpm build
 ```
 

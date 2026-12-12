@@ -1,151 +1,107 @@
 import { describe, expect, it } from "@effect/vitest"
 import * as Effect from "effect/Effect"
-import * as Schema from "effect/Schema"
 import {
-  SapApplication,
-  SapErrorBody,
-  SapErrorDetail,
-  SapErrorMessage,
-  SapErrorResolution,
-  SapErrorResponse
+  catchODataError,
+  catchODataV4Error,
+  errorFromResponseBody,
+  InvalidLiteralError,
+  ODataError,
+  ParseError,
+  SapError
 } from "../src/Errors.js"
 
-describe("Errors", () => {
-  describe("Schema Classes", () => {
-    describe("SapErrorDetail", () => {
-      it("decodes a valid error detail", () =>
-        Effect.gen(function*() {
-          const data = {
-            code: "ERR001",
-            message: "Field is required",
-            propertyref: "Name",
-            severity: "error",
-            target: "/Name"
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapErrorDetail)(data)
-          expect(result.code).toBe("ERR001")
-          expect(result.message).toBe("Field is required")
-          expect(result.propertyref).toBe("Name")
-          expect(result.severity).toBe("error")
-          expect(result.target).toBe("/Name")
-        }).pipe(Effect.runPromise))
-    })
+/** A full SAP Gateway error payload, as returned by ABAP OData V2 services. */
+const sapPayload = {
+  error: {
+    code: "SY/530",
+    message: { lang: "en", value: "Material 4711 is locked by user SMITH" },
+    innererror: {
+      application: {
+        component_id: "MM-IM",
+        service_namespace: "/SAP/",
+        service_id: "API_MATERIAL_SRV",
+        service_version: "0001"
+      },
+      transactionid: "4F7A1C2B",
+      timestamp: "20240102030405.1234567",
+      Error_Resolution: { SAP_Transaction: "Run transaction /IWFND/ERROR_LOG", SAP_Note: "See SAP Note 1797736" },
+      errordetails: [
+        { code: "M3/897", message: "Material 4711 is locked", propertyref: "", severity: "error", target: "" }
+      ]
+    }
+  }
+}
 
-    describe("SapErrorResolution", () => {
-      it("decodes a valid error resolution", () =>
-        Effect.gen(function*() {
-          const data = {
-            SAP_Transaction: "SM13",
-            SAP_Note: "123456"
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapErrorResolution)(data)
-          expect(result.SAP_Transaction).toBe("SM13")
-          expect(result.SAP_Note).toBe("123456")
-        }).pipe(Effect.runPromise))
-    })
-
-    describe("SapApplication", () => {
-      it("decodes a valid application info", () =>
-        Effect.gen(function*() {
-          const data = {
-            component_id: "BC-SRV-ODA",
-            service_namespace: "/SAP/",
-            service_id: "TEST_SRV",
-            service_version: "0001"
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapApplication)(data)
-          expect(result.component_id).toBe("BC-SRV-ODA")
-          expect(result.service_namespace).toBe("/SAP/")
-          expect(result.service_id).toBe("TEST_SRV")
-          expect(result.service_version).toBe("0001")
-        }).pipe(Effect.runPromise))
-    })
-
-    describe("SapErrorMessage", () => {
-      it("decodes a valid error message", () =>
-        Effect.gen(function*() {
-          const data = {
-            lang: "en",
-            value: "An error occurred"
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapErrorMessage)(data)
-          expect(result.lang).toBe("en")
-          expect(result.value).toBe("An error occurred")
-        }).pipe(Effect.runPromise))
-    })
-
-    describe("SapErrorBody", () => {
-      it("decodes a valid error body without innererror", () =>
-        Effect.gen(function*() {
-          const data = {
-            code: "ERR001",
-            message: {
-              lang: "en",
-              value: "Something went wrong"
-            }
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapErrorBody)(data)
-          expect(result.code).toBe("ERR001")
-          expect(result.message.lang).toBe("en")
-          expect(result.message.value).toBe("Something went wrong")
-          expect(result.innererror).toBeUndefined()
-        }).pipe(Effect.runPromise))
-
-      it("decodes a valid error body with innererror", () =>
-        Effect.gen(function*() {
-          const data = {
-            code: "ERR001",
-            message: {
-              lang: "en",
-              value: "Something went wrong"
-            },
-            innererror: {
-              application: {
-                component_id: "BC-SRV-ODA",
-                service_namespace: "/SAP/",
-                service_id: "TEST_SRV",
-                service_version: "0001"
-              },
-              transactionid: "TX123",
-              timestamp: "2024-01-01T00:00:00.000Z",
-              Error_Resolution: {
-                SAP_Transaction: "SM13",
-                SAP_Note: "123456"
-              },
-              errordetails: [
-                {
-                  code: "ERR002",
-                  message: "Field invalid",
-                  propertyref: "Field1",
-                  severity: "error",
-                  target: "/Field1"
-                }
-              ]
-            }
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapErrorBody)(data)
-          expect(result.innererror).toBeDefined()
-          expect(result.innererror!.transactionid).toBe("TX123")
-          expect(result.innererror!.errordetails).toHaveLength(1)
-        }).pipe(Effect.runPromise))
-    })
-
-    describe("SapErrorResponse", () => {
-      it("decodes a complete SAP error response", () =>
-        Effect.gen(function*() {
-          const data = {
-            error: {
-              code: "ERR001",
-              message: {
-                lang: "en",
-                value: "An error occurred"
-              }
-            }
-          }
-          const result = yield* Schema.decodeUnknownEffect(SapErrorResponse)(data)
-          expect(result.error.code).toBe("ERR001")
-          expect(result.error.message.value).toBe("An error occurred")
-        }).pipe(Effect.runPromise))
+describe("errorFromResponseBody", () => {
+  it("turns a full SAP payload into SapError with details", () => {
+    const body = JSON.stringify(sapPayload)
+    const error = errorFromResponseBody("Request failed", { status: 423, responseBody: body })
+    expect(error).toBeInstanceOf(SapError)
+    expect(error).toMatchObject({
+      code: "SY/530",
+      message: "Material 4711 is locked by user SMITH",
+      status: 423,
+      responseBody: body,
+      details: [{ code: "M3/897", severity: "error" }]
     })
   })
+
+  it("accepts SAP payloads without innererror or lang", () => {
+    const error = errorFromResponseBody("Request failed", {
+      status: 400,
+      responseBody: JSON.stringify({ error: { code: "X", message: { value: "Bad" } } })
+    })
+    expect(error).toMatchObject({ _tag: "SapError", code: "X", message: "Bad" })
+  })
+
+  it("reads OData V4 payloads into ODataError code and details", () => {
+    const error = errorFromResponseBody("Request failed", {
+      status: 400,
+      responseBody: JSON.stringify({
+        error: { code: "E1", message: "Invalid", details: [{ code: "E2", message: "Name too long", target: "Name" }] }
+      })
+    })
+    expect(error).toBeInstanceOf(ODataError)
+    expect(error).toMatchObject({
+      message: "Request failed: Invalid",
+      code: "E1",
+      details: [{ code: "E2", message: "Name too long", target: "Name" }]
+    })
+  })
+
+  it("keeps plain-text and empty bodies", () => {
+    expect(errorFromResponseBody("Failed", { status: 500, responseBody: "Boom" }))
+      .toMatchObject({ _tag: "ODataError", message: "Failed: Boom", responseBody: "Boom", status: 500 })
+    const empty = errorFromResponseBody("Failed", { status: 502, responseBody: "  " })
+    expect(empty).toMatchObject({ _tag: "ODataError", message: "Failed", status: 502 })
+    expect(empty.responseBody).toBeUndefined()
+  })
+
+  it("does not produce SapError when SAP parsing is disabled", () => {
+    const error = errorFromResponseBody("Failed", { responseBody: JSON.stringify(sapPayload), sapErrors: false })
+    expect(error._tag).toBe("ODataError")
+  })
+})
+
+describe("catchODataError", () => {
+  for (
+    const error of [
+      new ParseError({ message: "bad body" }),
+      new SapError({ code: "X", message: "y" }),
+      new InvalidLiteralError({ message: "bad guid" })
+    ]
+  ) {
+    it.effect(`passes ${error._tag} through unchanged`, () =>
+      Effect.gen(function*() {
+        expect(yield* Effect.fail(error).pipe(catchODataError("Failed"), Effect.flip)).toBe(error)
+        expect(yield* Effect.fail(error).pipe(catchODataV4Error("Failed"), Effect.flip)).toBe(error)
+      }))
+  }
+
+  it.effect("wraps unknown failures in ODataError with the cause", () =>
+    Effect.gen(function*() {
+      const cause = new Error("socket hang up")
+      const error = yield* Effect.fail(cause).pipe(catchODataError("Failed"), Effect.flip)
+      expect(error).toMatchObject({ _tag: "ODataError", message: "Failed", cause })
+    }))
 })

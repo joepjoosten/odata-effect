@@ -17,7 +17,7 @@
  * // Create runtime with Node.js HTTP client
  * const runtime = createODataRuntime(
  *   { baseUrl: "https://server.com", servicePath: "/sap/opu/odata/sap/MY_SERVICE/" },
- *   NodeHttpClient.layer
+ *   NodeHttpClient.layerUndici
  * )
  *
  * // Use with V2
@@ -48,7 +48,7 @@
  *
  * @since 1.0.0
  */
-import { Config } from "@odata-effect/odata-effect"
+import { Config, Sap } from "@odata-effect/odata-effect"
 import type * as Effect from "effect/Effect"
 import type * as Exit from "effect/Exit"
 import type * as HttpClient from "effect/http/HttpClient"
@@ -61,11 +61,20 @@ import * as ManagedRuntime from "effect/ManagedRuntime"
  * @since 1.0.0
  * @category config
  */
-export interface ODataRuntimeConfig {
-  /** The base URL of the OData service (e.g., "https://server.com") */
-  readonly baseUrl: string
-  /** The service path (e.g., "/sap/opu/odata/sap/MY_SERVICE/") */
-  readonly servicePath: string
+export interface ODataRuntimeConfig extends Config.ODataClientConfigService {}
+
+/**
+ * Options for `createODataRuntime`.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export interface ODataRuntimeOptions {
+  /**
+   * Fetch and send SAP Gateway CSRF tokens for modifying requests
+   * (see `Sap.layerCsrfProtection`). Defaults to false.
+   */
+  readonly csrfProtection?: boolean | undefined
 }
 
 /**
@@ -123,7 +132,7 @@ export interface ODataRuntime {
  *
  * const runtime = createODataRuntime(
  *   { baseUrl: "https://server.com", servicePath: "/sap/opu/odata/sap/MY_SERVICE/" },
- *   NodeHttpClient.layer
+ *   NodeHttpClient.layerUndici
  * )
  *
  * try {
@@ -156,10 +165,14 @@ export interface ODataRuntime {
  */
 export const createODataRuntime = (
   config: ODataRuntimeConfig,
-  httpClientLayer: Layer.Layer<HttpClient.HttpClient>
+  httpClientLayer: Layer.Layer<HttpClient.HttpClient>,
+  options?: ODataRuntimeOptions
 ): ODataRuntime => {
   const configLayer = Layer.succeed(Config.ODataClientConfig, config)
-  const fullLayer = Layer.merge(configLayer, httpClientLayer)
+  const clientLayer = options?.csrfProtection
+    ? Sap.layerCsrfProtection.pipe(Layer.provide(Layer.merge(configLayer, httpClientLayer)))
+    : httpClientLayer
+  const fullLayer = Layer.merge(configLayer, clientLayer)
   const managedRuntime = ManagedRuntime.make(fullLayer)
 
   return {
@@ -190,7 +203,7 @@ export const createODataRuntime = (
  *
  * const runtime = createODataRuntime(
  *   { baseUrl: "https://api.example.com", servicePath: "/odata/" },
- *   NodeHttpClient.layer
+ *   NodeHttpClient.layerUndici
  * )
  *
  * // Use with V2 OData functions

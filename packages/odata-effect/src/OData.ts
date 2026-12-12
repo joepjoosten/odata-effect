@@ -502,7 +502,7 @@ export const getNextPage = <A, I, R>(
  * import { OData } from "@odata-effect/odata-effect"
  * import * as Stream from "effect/Stream"
  *
- * const all = yield* OData.streamCollection("Products", ProductSchema).pipe(Stream.runCollect)
+ * const all = yield* OData.streamCollection("Products", ProductSchema).pipe(Stream.runCollect) // Array<Product>
  * ```
  */
 export const streamCollection = <A, I, R>(

@@ -592,7 +592,7 @@ describe("ODataV4", () => {
   })
 
   describe("error handling", () => {
-    it.effect("wraps HTTP errors in ODataError", () => {
+    it.effect("turns V4 error payloads into ODataError with code, status and body", () => {
       const responseBody = JSON.stringify({ error: { code: "404", message: "Not found" } })
 
       return Effect.gen(function*() {
@@ -602,8 +602,9 @@ describe("ODataV4", () => {
           throw new Error(`Expected ODataError, got ${result._tag}`)
         }
         expect(result.status).toBe(404)
+        expect(result.code).toBe("404")
         expect(result.responseBody).toBe(responseBody)
-        expect(result.message).toContain(responseBody)
+        expect(result.message).toContain("Not found")
       }).pipe(
         Effect.provide(
           createTestLayer((request) =>

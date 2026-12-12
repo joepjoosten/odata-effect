@@ -179,13 +179,16 @@ export const encodeUrlValue = (value: string): string => encodeURIComponent(valu
 /**
  * Percent-encode a formatted literal for use in a URL path segment or query
  * parameter value. Also encodes `!`, `(`, `)` and `*`, which
- * `encodeURIComponent` leaves alone but which are significant in OData URLs.
+ * `encodeURIComponent` leaves alone but which are significant in OData URLs,
+ * and leaves `:` readable.
  *
  * @since 1.4.0
  * @category utils
  */
 export const encodeLiteral = (literal: string): string =>
-  encodeURIComponent(literal).replace(/[!()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+  encodeURIComponent(literal)
+    .replace(/%3A/g, ":") // ":" is legal in path segments and query values; keep literals readable
+    .replace(/[!()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
 
 const NUMERIC_SUFFIX_V2: Record<string, string> = {
   "Edm.Decimal": "M",

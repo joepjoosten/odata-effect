@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer"
 import * as Schema from "effect/Schema"
 import * as Struct from "effect/Struct"
 import * as OData from "../src/OData.js"
-import { buildEntityPath, ODataClientConfig, ODataCollectionResponse, ODataSingleResponse } from "../src/OData.js"
+import { buildEntityPath, ODataClientConfig } from "../src/OData.js"
 
 // Test schema
 class TestEntity extends Schema.Class<TestEntity>("TestEntity")({
@@ -53,118 +53,6 @@ describe("ODataClient", () => {
       const path = buildEntityPath("items", { orderId: "O1", itemId: "I1" })
       expect(path).toBe("items(orderId='O1',itemId='I1')")
     })
-  })
-
-  describe("ODataSingleResponse", () => {
-    // Helper to extract entity from any format (V2 or V3/V4)
-    const extractEntity = <A>(result: { d?: A } | A): A => {
-      if (result !== null && typeof result === "object" && "d" in result) {
-        return (result as { d: A }).d
-      }
-      return result as A
-    }
-
-    it("wraps schema in OData V2 single response format", () =>
-      Effect.gen(function*() {
-        const responseSchema = ODataSingleResponse(TestEntity)
-        const data = {
-          d: {
-            id: "1",
-            name: "Test",
-            value: 42
-          }
-        }
-        const result = yield* Schema.decodeUnknownEffect(responseSchema)(data)
-        const entity = extractEntity(result)
-        expect(entity.id).toBe("1")
-        expect(entity.name).toBe("Test")
-        expect(entity.value).toBe(42)
-      }).pipe(Effect.runPromise))
-
-    it("wraps schema in OData V3/V4 single response format", () =>
-      Effect.gen(function*() {
-        const responseSchema = ODataSingleResponse(TestEntity)
-        // V3/V4 format: entity at root with odata.metadata
-        const data = {
-          "odata.metadata": "https://example.com/$metadata#Products/$entity",
-          id: "1",
-          name: "Test",
-          value: 42
-        }
-        const result = yield* Schema.decodeUnknownEffect(responseSchema)(data)
-        const entity = extractEntity(result)
-        expect(entity.id).toBe("1")
-        expect(entity.name).toBe("Test")
-        expect(entity.value).toBe(42)
-      }).pipe(Effect.runPromise))
-  })
-
-  describe("ODataCollectionResponse", () => {
-    // Helper to extract results from any format (V2 or V3/V4)
-    const extractResults = <A>(result: { d?: unknown; value?: ReadonlyArray<A> }): ReadonlyArray<A> => {
-      if ("value" in result && Array.isArray(result.value)) {
-        return result.value
-      }
-      if ("d" in result) {
-        return Array.isArray(result.d)
-          ? result.d
-          : (result.d as { readonly results: ReadonlyArray<A> }).results
-      }
-      return []
-    }
-
-    it("wraps schema in OData V2 collection response format (standard)", () =>
-      Effect.gen(function*() {
-        const responseSchema = ODataCollectionResponse(TestEntity)
-        const data = {
-          d: {
-            results: [
-              { id: "1", name: "Test1", value: 10 },
-              { id: "2", name: "Test2", value: 20 }
-            ]
-          }
-        }
-        const result = yield* Schema.decodeUnknownEffect(responseSchema)(data)
-        const results = extractResults(result)
-        expect(results).toHaveLength(2)
-        expect(results[0].id).toBe("1")
-        expect(results[1].id).toBe("2")
-      }).pipe(Effect.runPromise))
-
-    it("wraps schema in OData V2 collection response format (legacy)", () =>
-      Effect.gen(function*() {
-        const responseSchema = ODataCollectionResponse(TestEntity)
-        // Legacy format: { d: [...] } directly
-        const data = {
-          d: [
-            { id: "1", name: "Test1", value: 10 },
-            { id: "2", name: "Test2", value: 20 }
-          ]
-        }
-        const result = yield* Schema.decodeUnknownEffect(responseSchema)(data)
-        const results = extractResults(result)
-        expect(results).toHaveLength(2)
-        expect(results[0].id).toBe("1")
-        expect(results[1].id).toBe("2")
-      }).pipe(Effect.runPromise))
-
-    it("wraps schema in OData V3/V4 collection response format", () =>
-      Effect.gen(function*() {
-        const responseSchema = ODataCollectionResponse(TestEntity)
-        // V3/V4 format: { value: [...] }
-        const data = {
-          "odata.metadata": "https://example.com/$metadata#Products",
-          value: [
-            { id: "1", name: "Test1", value: 10 },
-            { id: "2", name: "Test2", value: 20 }
-          ]
-        }
-        const result = yield* Schema.decodeUnknownEffect(responseSchema)(data)
-        const results = extractResults(result)
-        expect(results).toHaveLength(2)
-        expect(results[0].id).toBe("1")
-        expect(results[1].id).toBe("2")
-      }).pipe(Effect.runPromise))
   })
 
   describe("Tree-Shakable OData Functions", () => {
@@ -447,19 +335,20 @@ describe("ODataClient", () => {
     })
 
     describe("error handling", () => {
-      it.effect("wraps HTTP errors in ODataError", () => {
+      it.effect("turns SAP error payloads into SapError with status and body", () => {
         const responseBody = JSON.stringify({ error: { code: "404", message: { value: "Not found" } } })
 
         return Effect.gen(function*() {
           const result = yield* OData.get("entities('not-found')", TestEntity).pipe(Effect.flip)
 
-          expect(result._tag).toBe("ODataError")
-          if (result._tag !== "ODataError") {
-            throw new Error(`Expected ODataError, got ${result._tag}`)
+          expect(result._tag).toBe("SapError")
+          if (result._tag !== "SapError") {
+            throw new Error(`Expected SapError, got ${result._tag}`)
           }
+          expect(result.code).toBe("404")
+          expect(result.message).toBe("Not found")
           expect(result.status).toBe(404)
           expect(result.responseBody).toBe(responseBody)
-          expect(result.message).toContain(responseBody)
         }).pipe(
           Effect.provide(
             createTestLayer((request) =>

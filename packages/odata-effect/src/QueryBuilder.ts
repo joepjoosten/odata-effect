@@ -10,8 +10,9 @@
 import type * as BigDecimal from "effect/BigDecimal"
 import type * as DateTime from "effect/DateTime"
 import type * as Duration from "effect/Duration"
+import { InvalidQueryError } from "./Errors.js"
 import type { Int64 } from "./ODataSchema.js"
-import { formatTypedUrlValue, type LiteralOptions, type UrlValue } from "./ODataUrlFormat.js"
+import { escapeString, formatTypedUrlValue, type LiteralOptions, type UrlValue } from "./ODataUrlFormat.js"
 
 // ============================================================================
 // Filter Expressions
@@ -102,17 +103,17 @@ export class StringPath extends BasePath {
   contains(value: string): FilterExpression {
     return new FilterExpression(
       this.options?.version === "V2"
-        ? `substringof('${this.escapeString(value)}',${this.path})`
-        : `contains(${this.path},'${this.escapeString(value)}')`
+        ? `substringof(${this.literal(value)},${this.path})`
+        : `contains(${this.path},${this.literal(value)})`
     )
   }
 
   startsWith(value: string): FilterExpression {
-    return new FilterExpression(`startswith(${this.path},'${this.escapeString(value)}')`)
+    return new FilterExpression(`startswith(${this.path},${this.literal(value)})`)
   }
 
   endsWith(value: string): FilterExpression {
-    return new FilterExpression(`endswith(${this.path},'${this.escapeString(value)}')`)
+    return new FilterExpression(`endswith(${this.path},${this.literal(value)})`)
   }
 
   toLower(): StringPath {
@@ -147,8 +148,8 @@ export class StringPath extends BasePath {
     return `${this.path} desc`
   }
 
-  private escapeString(value: string): string {
-    return value.replace(/'/g, "''")
+  private literal(value: string): string {
+    return `'${escapeString(value)}'`
   }
 }
 
@@ -486,7 +487,7 @@ export class CollectionPath<Q> extends BasePath {
   }
 
   private lambda(operator: "any" | "all", fn: (q: Q) => FilterExpression): FilterExpression {
-    if (this.options?.version === "V2") throw new Error("Lambda queries require OData V4")
+    if (this.options?.version === "V2") throw new InvalidQueryError({ message: "Lambda queries require OData V4" })
     const alias = this.lambdaDepth === 0 ? "a" : `a${this.lambdaDepth}`
     const entity = prefixQueryPaths(this.getEntity(), alias, this.lambdaDepth + 1)
     return new FilterExpression(`${this.path}/${operator}(${alias}:${fn(entity).expression})`)
@@ -550,7 +551,7 @@ export type QueryPaths<T> = {
  * @category types
  */
 export type SelectableKeys<T> = {
-  [K in keyof T]: T[K] extends ReadonlyArray<any> ? never
+  [K in keyof T]: T[K] extends ReadonlyArray<unknown> ? never
     : T[K] extends object ? T[K] extends Date ? K
       : never
     : K
@@ -563,7 +564,7 @@ export type SelectableKeys<T> = {
  * @category types
  */
 export type ExpandableKeys<T> = {
-  [K in keyof T]: NonNullable<T[K]> extends ReadonlyArray<any> ? K
+  [K in keyof T]: NonNullable<T[K]> extends ReadonlyArray<unknown> ? K
     : NonNullable<T[K]> extends object ? NonNullable<T[K]> extends Date ? never
       : K
     : never
@@ -636,7 +637,7 @@ export type OrderByInput<Q> =
 // ============================================================================
 
 /**
- * Built query options ready to be passed to OData client.
+ * Query options produced by `QueryBuilder.build()`.
  *
  * @since 1.0.0
  * @category models
@@ -650,21 +651,39 @@ export interface BuiltQuery {
   readonly $skip?: number
 }
 
+interface QueryState {
+  readonly filters: ReadonlyArray<FilterExpression>
+  readonly selects: ReadonlyArray<string>
+  readonly expands: ReadonlyArray<string>
+  readonly orderBy: ReadonlyArray<string>
+  readonly top?: number | undefined
+  readonly skip?: number | undefined
+}
+
+const emptyState: QueryState = { filters: [], selects: [], expands: [], orderBy: [] }
+
 /**
  * Type-safe OData query builder.
+ *
+ * The builder is immutable: every method returns a new builder, so a base
+ * query can be reused safely.
+ *
+ * @example
+ * ```ts
+ * const base = productQuery().filter((q) => q.discontinued.isFalse())
+ * const cheap = base.filter((q) => q.price.lt(10)).build()
+ * const all = base.build() // unaffected by the line above
+ * ```
  *
  * @since 1.0.0
  * @category builders
  */
 export class QueryBuilder<T, Q extends QueryPaths<T>> {
-  private _filters: Array<FilterExpression> = []
-  private _selects: Array<string> = []
-  private _expands: Array<string> = []
-  private _orderBy: Array<string> = []
-  private _top?: number
-  private _skip?: number
+  constructor(readonly paths: Q, private readonly state: QueryState = emptyState) {}
 
-  constructor(readonly paths: Q) {}
+  private with(patch: Partial<QueryState>): QueryBuilder<T, Q> {
+    return new QueryBuilder<T, Q>(this.paths, { ...this.state, ...patch })
+  }
 
   private getODataPath(prop: string): string {
     const path = (this.paths as Record<string, unknown>)[prop]
@@ -674,7 +693,9 @@ export class QueryBuilder<T, Q extends QueryPaths<T>> {
   private getNavigationPath(prop: string): EntityPath<unknown> | CollectionPath<unknown> {
     const path = (this.paths as Record<string, unknown>)[prop]
     if (path instanceof EntityPath || path instanceof CollectionPath) return path
-    throw new Error(`Cannot build expanded query options for non-navigation property "${prop}"`)
+    throw new InvalidQueryError({
+      message: `Cannot build expanded query options for non-navigation property "${prop}"`
+    })
   }
 
   private formatExpandedPath(path: string, query: BuiltQuery): string {
@@ -689,36 +710,30 @@ export class QueryBuilder<T, Q extends QueryPaths<T>> {
   }
 
   /**
-   * Add a filter expression.
+   * Add a filter expression. Multiple filters are combined with `and`.
    */
   filter(input: FilterInput<Q>): QueryBuilder<T, Q> {
     const result = typeof input === "function" ? input(this.paths) : input
-    if (Array.isArray(result)) {
-      for (const item of result) this._filters.push(item)
-    } else {
-      this._filters.push(result as FilterExpression)
-    }
-    return this
+    const added: ReadonlyArray<FilterExpression> = Array.isArray(result) ? result : [result as FilterExpression]
+    return this.with({ filters: [...this.state.filters, ...added] })
   }
 
   /**
    * Select specific properties.
    */
   select(...props: Array<SelectableKeys<T> & string>): QueryBuilder<T, Q> {
-    for (const prop of props) this._selects.push(this.getODataPath(prop))
-    return this
+    return this.with({ selects: [...this.state.selects, ...props.map((prop) => this.getODataPath(prop))] })
   }
 
   /**
    * Expand navigation properties.
    */
   expand(...props: Array<ExpandableKeys<T> & string>): QueryBuilder<T, Q> {
-    for (const prop of props) this._expands.push(this.getODataPath(prop))
-    return this
+    return this.with({ expands: [...this.state.expands, ...props.map((prop) => this.getODataPath(prop))] })
   }
 
   /**
-   * Expand a navigation property and configure query options for the expanded model.
+   * Expand a navigation property and configure query options for the expanded model (OData V4).
    */
   expanding<K extends ExpandableKeys<T> & keyof Q & string>(
     prop: K,
@@ -742,10 +757,9 @@ export class QueryBuilder<T, Q extends QueryPaths<T>> {
       : builder.build()
 
     if (path.options?.version === "V2" && Object.keys(builtQuery).length > 0) {
-      throw new Error("Nested expand query options require OData V4")
+      throw new InvalidQueryError({ message: "Nested expand query options require OData V4" })
     }
-    this._expands.push(this.formatExpandedPath(path.path, builtQuery))
-    return this
+    return this.with({ expands: [...this.state.expands, this.formatExpandedPath(path.path, builtQuery)] })
   }
 
   /**
@@ -753,63 +767,41 @@ export class QueryBuilder<T, Q extends QueryPaths<T>> {
    */
   orderBy(input: OrderByInput<Q>): QueryBuilder<T, Q> {
     const result = typeof input === "function" ? input(this.paths) : input
-    if (Array.isArray(result)) {
-      for (const item of result) this._orderBy.push(item)
-    } else {
-      this._orderBy.push(result as string)
-    }
-    return this
+    const added: ReadonlyArray<string> = Array.isArray(result) ? result : [result as string]
+    return this.with({ orderBy: [...this.state.orderBy, ...added] })
   }
 
   /**
    * Limit the number of results.
    */
   top(count: number): QueryBuilder<T, Q> {
-    this._top = count
-    return this
+    return this.with({ top: count })
   }
 
   /**
    * Skip a number of results.
    */
   skip(count: number): QueryBuilder<T, Q> {
-    this._skip = count
-    return this
+    return this.with({ skip: count })
   }
 
   /**
    * Build the query options.
    */
   build(): BuiltQuery {
-    const query: BuiltQuery = {}
-
-    if (this._filters.length > 0) {
-      ;(query as any).$filter = this._filters
-        .map((f) => this._filters.length > 1 ? `(${f.expression})` : f.expression)
-        .join(" and ")
+    const { expands, filters, orderBy, selects, skip, top } = this.state
+    return {
+      ...(filters.length > 0
+        ? {
+          $filter: filters.map((f) => filters.length > 1 ? `(${f.expression})` : f.expression).join(" and ")
+        }
+        : {}),
+      ...(selects.length > 0 ? { $select: selects.join(",") } : {}),
+      ...(expands.length > 0 ? { $expand: expands.join(",") } : {}),
+      ...(orderBy.length > 0 ? { $orderby: orderBy.join(",") } : {}),
+      ...(top !== undefined ? { $top: top } : {}),
+      ...(skip !== undefined ? { $skip: skip } : {})
     }
-
-    if (this._selects.length > 0) {
-      ;(query as any).$select = this._selects.join(",")
-    }
-
-    if (this._expands.length > 0) {
-      ;(query as any).$expand = this._expands.join(",")
-    }
-
-    if (this._orderBy.length > 0) {
-      ;(query as any).$orderby = this._orderBy.join(",")
-    }
-
-    if (this._top !== undefined) {
-      ;(query as any).$top = this._top
-    }
-
-    if (this._skip !== undefined) {
-      ;(query as any).$skip = this._skip
-    }
-
-    return query
   }
 }
 
@@ -818,36 +810,45 @@ export class QueryBuilder<T, Q extends QueryPaths<T>> {
 // ============================================================================
 
 /**
- * Creates query paths from a schema type.
- * This is a helper to create the paths object for a given entity type.
+ * Scalar field kinds accepted by `createQueryPaths`.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export type QueryFieldKind = "string" | "number" | "boolean" | "date"
+
+/**
+ * Creates query paths for scalar fields of an entity type.
+ *
+ * Navigation properties need a nested path definition (`EntityPath` /
+ * `CollectionPath` with a `getEntity` callback) and cannot be created here;
+ * the code generator produces them for you.
  *
  * @since 1.0.0
  * @category constructors
  */
 export const createQueryPaths = <T>(
-  fields: { [K in keyof T]: "string" | "number" | "boolean" | "date" | "entity" | "collection" }
+  fields: { readonly [K in keyof T]?: QueryFieldKind },
+  options?: LiteralOptions
 ): QueryPaths<T> => {
-  const paths: any = {}
-
-  for (const [key, type] of Object.entries(fields)) {
-    switch (type) {
+  const paths: Record<string, BasePath> = {}
+  for (const [key, kind] of Object.entries(fields)) {
+    switch (kind) {
       case "string":
-        paths[key] = new StringPath(key)
+        paths[key] = new StringPath(key, options)
         break
       case "number":
-        paths[key] = new NumberPath(key)
+        paths[key] = new NumberPath(key, options)
         break
       case "boolean":
-        paths[key] = new BooleanPath(key)
+        paths[key] = new BooleanPath(key, options)
         break
       case "date":
-        paths[key] = new DateTimePath(key)
+        paths[key] = new DateTimePath(key, options)
         break
-        // entity and collection need special handling with getEntity callback
     }
   }
-
-  return paths as QueryPaths<T>
+  return paths as unknown as QueryPaths<T>
 }
 
 /**

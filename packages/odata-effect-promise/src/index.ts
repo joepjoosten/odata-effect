@@ -18,7 +18,7 @@
  * // Create runtime with Node.js HTTP client
  * const runtime = createODataRuntime(
  *   { baseUrl: "https://server.com", servicePath: "/sap/opu/odata/sap/MY_SERVICE/" },
- *   NodeHttpClient.layer
+ *   NodeHttpClient.layerUndici
  * )
  *
  * // Use with V2 OData functions
@@ -64,4 +64,10 @@
 export * as Runtime from "./Runtime.js"
 
 // Direct exports for convenience
-export { createODataRuntime, type ODataRuntime, type ODataRuntimeConfig, toPromise } from "./Runtime.js"
+export {
+  createODataRuntime,
+  type ODataRuntime,
+  type ODataRuntimeConfig,
+  type ODataRuntimeOptions,
+  toPromise
+} from "./Runtime.js"

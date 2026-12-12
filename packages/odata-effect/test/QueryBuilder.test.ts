@@ -3,6 +3,7 @@ import {
   BooleanPath,
   CollectionPath,
   createQueryBuilder,
+  createQueryPaths,
   DateTimePath,
   EntityPath,
   FilterExpression,
@@ -33,123 +34,46 @@ describe("QueryBuilder", () => {
     })
   })
 
-  describe("StringPath", () => {
-    const path = new StringPath("name")
+  describe("scalar paths", () => {
+    const name = new StringPath("name")
+    const age = new NumberPath("age")
+    const active = new BooleanPath("active")
+    const cases: ReadonlyArray<readonly [string, { toString(): string } | string]> = [
+      ["name eq 'John'", name.eq("John")],
+      ["name ne 'John'", name.ne("John")],
+      ["contains(name,'oh')", name.contains("oh")],
+      ["startswith(name,'Jo')", name.startsWith("Jo")],
+      ["endswith(name,'hn')", name.endsWith("hn")],
+      ["name eq 'O''Brien'", name.eq("O'Brien")],
+      ["contains(name,'O''Brien')", name.contains("O'Brien")],
+      ["tolower(name) eq 'john'", name.toLower().eq("john")],
+      ["toupper(name) eq 'JOHN'", name.toUpper().eq("JOHN")],
+      ["trim(name) eq 'John'", name.trim().eq("John")],
+      ["name asc", name.asc()],
+      ["name desc", name.desc()],
+      ["name eq null", name.isNull()],
+      ["name ne null", name.isNotNull()],
+      ["age eq 25", age.eq(25)],
+      ["age ne 25", age.ne(25)],
+      ["age gt 18", age.gt(18)],
+      ["age ge 18", age.ge(18)],
+      ["age lt 65", age.lt(65)],
+      ["age le 65", age.le(65)],
+      ["age desc", age.desc()],
+      ["active eq true", active.isTrue()],
+      ["active eq false", active.isFalse()]
+    ]
+    for (const [expected, actual] of cases) {
+      it(`builds ${expected}`, () => expect(actual.toString()).toBe(expected))
+    }
 
-    it("generates eq filter", () => {
-      expect(path.eq("John").toString()).toBe("name eq 'John'")
-    })
-
-    it("generates ne filter", () => {
-      expect(path.ne("John").toString()).toBe("name ne 'John'")
-    })
-
-    it("generates contains filter", () => {
-      expect(path.contains("oh").toString()).toBe("contains(name,'oh')")
-    })
-
-    it("generates startsWith filter", () => {
-      expect(path.startsWith("Jo").toString()).toBe("startswith(name,'Jo')")
-    })
-
-    it("generates endsWith filter", () => {
-      expect(path.endsWith("hn").toString()).toBe("endswith(name,'hn')")
-    })
-
-    it("escapes single quotes in values", () => {
-      expect(path.eq("O'Brien").toString()).toBe("name eq 'O''Brien'")
-    })
-
-    it("generates toLower transformation", () => {
-      const lower = path.toLower()
-      expect(lower.eq("john").toString()).toBe("tolower(name) eq 'john'")
-    })
-
-    it("generates toUpper transformation", () => {
-      const upper = path.toUpper()
-      expect(upper.eq("JOHN").toString()).toBe("toupper(name) eq 'JOHN'")
-    })
-
-    it("generates trim transformation", () => {
-      const trimmed = path.trim()
-      expect(trimmed.eq("John").toString()).toBe("trim(name) eq 'John'")
-    })
-
-    it("generates ascending order", () => {
-      expect(path.asc()).toBe("name asc")
-    })
-
-    it("generates descending order", () => {
-      expect(path.desc()).toBe("name desc")
-    })
-
-    it("generates isNull filter", () => {
-      expect(path.isNull().toString()).toBe("name eq null")
-    })
-
-    it("generates isNotNull filter", () => {
-      expect(path.isNotNull().toString()).toBe("name ne null")
-    })
-  })
-
-  describe("NumberPath", () => {
-    const path = new NumberPath("age")
-
-    it("generates eq filter", () => {
-      expect(path.eq(25).toString()).toBe("age eq 25")
-    })
-
-    it("generates ne filter", () => {
-      expect(path.ne(25).toString()).toBe("age ne 25")
-    })
-
-    it("generates gt filter", () => {
-      expect(path.gt(18).toString()).toBe("age gt 18")
-    })
-
-    it("generates ge filter", () => {
-      expect(path.ge(18).toString()).toBe("age ge 18")
-    })
-
-    it("generates lt filter", () => {
-      expect(path.lt(65).toString()).toBe("age lt 65")
-    })
-
-    it("generates le filter", () => {
-      expect(path.le(65).toString()).toBe("age le 65")
-    })
-
-    it("generates ascending order", () => {
-      expect(path.asc()).toBe("age asc")
-    })
-
-    it("generates descending order", () => {
-      expect(path.desc()).toBe("age desc")
-    })
-  })
-
-  describe("BooleanPath", () => {
-    const path = new BooleanPath("active")
-
-    it("generates eq true filter", () => {
-      expect(path.eq(true).toString()).toBe("active eq true")
-    })
-
-    it("generates eq false filter", () => {
-      expect(path.eq(false).toString()).toBe("active eq false")
-    })
-
-    it("generates isTrue filter", () => {
-      expect(path.isTrue().toString()).toBe("active eq true")
-    })
-
-    it("generates isFalse filter", () => {
-      expect(path.isFalse().toString()).toBe("active eq false")
+    it("uses substringof for V2 contains", () => {
+      expect(new StringPath("name", { version: "V2" }).contains("O'B").toString()).toBe("substringof('O''B',name)")
     })
   })
 
   describe("DateTimePath", () => {
-    const path = new DateTimePath("createdAt")
+    const path = new DateTimePath("createdAt", { version: "V2" })
     const date = new Date("2024-06-15T10:30:00.000Z")
 
     it("generates eq filter", () => {
@@ -482,5 +406,29 @@ describe("QueryBuilder", () => {
       expect(query.$top).toBe(10)
       expect(query.$skip).toBe(0)
     })
+  })
+})
+
+describe("QueryBuilder immutability and defaults", () => {
+  const paths = { name: new StringPath("Name"), price: new NumberPath("Price") }
+
+  it("returns a new builder from every method, so base queries can be reused", () => {
+    const base = createQueryBuilder(paths).filter((q) => q.price.gt(1)).top(5)
+    const narrowed = base.filter((q) => q.name.eq("x")).skip(10)
+    expect(base.build()).toEqual({ $filter: "Price gt 1", $top: 5 })
+    expect(narrowed.build()).toEqual({ $filter: "(Price gt 1) and (Name eq 'x')", $top: 5, $skip: 10 })
+  })
+
+  it("formats literals consistently for V4 when no version is given", () => {
+    const date = new DateTimePath("At")
+    const items = new CollectionPath("Items", () => ({ name: new StringPath("Name") }))
+    expect(date.eq(new Date("2024-01-01T00:00:00Z")).toString()).toBe("At eq 2024-01-01T00:00:00.000Z")
+    expect(items.any((i) => i.name.contains("x")).toString()).toBe("Items/any(a:contains(a/Name,'x'))")
+  })
+
+  it("createQueryPaths passes literal options to every path", () => {
+    const q = createQueryPaths<{ Name: string; At: Date }>({ Name: "string", At: "date" }, { version: "V2" })
+    expect(q.Name.contains("a").toString()).toBe("substringof('a',Name)")
+    expect(q.At.eq(new Date("2024-01-01T00:00:00Z")).toString()).toBe("At eq datetime'2024-01-01T00:00:00.000'")
   })
 })

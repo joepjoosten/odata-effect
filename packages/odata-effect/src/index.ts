@@ -224,3 +224,32 @@ export * as Operations from "./Operations.js"
  * @since 1.0.0
  */
 export * as QueryBuilder from "./QueryBuilder.js"
+
+/**
+ * SAP Gateway specifics: CSRF token handling.
+ *
+ * SAP Gateway rejects modifying requests (POST, PUT, PATCH, MERGE, DELETE,
+ * `$batch`) that do not carry a valid `X-CSRF-Token`. The token is obtained by
+ * sending `X-CSRF-Token: Fetch` on a safe request and is bound to the session
+ * cookies, so in Node.js combine this with a cookie-aware client
+ * (`HttpClient.withCookiesRef`). Browsers keep cookies automatically.
+ *
+ * @example
+ * ```ts
+ * import { Config, Sap } from "@odata-effect/odata-effect"
+ * import * as FetchHttpClient from "effect/http/FetchHttpClient"
+ * import * as Layer from "effect/Layer"
+ *
+ * const ODataLive = Sap.layerCsrfProtection.pipe(
+ *   Layer.provideMerge(FetchHttpClient.layer),
+ *   Layer.provideMerge(Layer.succeed(Config.ODataClientConfig, {
+ *     baseUrl: "https://my-sap-host",
+ *     servicePath: "/sap/opu/odata/sap/MY_SRV/",
+ *     sapClient: "100"
+ *   }))
+ * )
+ * ```
+ *
+ * @since 1.4.0
+ */
+export * as Sap from "./Sap.js"

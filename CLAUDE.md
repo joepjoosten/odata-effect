@@ -37,7 +37,7 @@ pnpm coverage           # Generate test coverage
 Run a single test file:
 
 ```bash
-pnpm vitest run packages/odata-effect/test/ODataClientFn.test.ts
+pnpm vitest run packages/odata-effect/test/ClientBehaviour.test.ts
 ```
 
 ## Architecture
@@ -46,18 +46,24 @@ pnpm vitest run packages/odata-effect/test/ODataClientFn.test.ts
 
 The main client library uses Effect for error handling and dependency injection:
 
-- **ODataClient.ts / ODataV4Client.ts** - V2/V4 types, config schemas, response wrappers
-- **ODataClientFn.ts / ODataV4ClientFn.ts** - Tree-shakable operation functions (get, post, patch, del)
-- **QueryBuilder.ts** - Type-safe query building ($filter, $select, $expand, $orderby)
-- **Operations.ts** - Function imports and actions
+- **Config.ts** - `ODataClientConfig` context tag (baseUrl, servicePath, useTunneling, sapClient)
+- **OData.ts / ODataV4.ts** - V2/V4 response schemas and tree-shakable operations (get, getCollection(Paged), getNextPage, streamCollection, post, patch, put, del)
+- **Crud.ts / CrudV4.ts** - CRUD service factories (shared implementation in `internal/crud.ts`)
+- **ODataUrlFormat.ts** - Literal and entity-key formatting by EDM type (V2 prefixes/suffixes vs V4 literals)
+- **ODataSchema.ts** - Wire-format schemas (V2 `/Date(...)/`, Int64/Decimal as strings, V4 dates/durations)
+- **QueryBuilder.ts** - Immutable, type-safe query building ($filter, $select, $expand, $orderby)
+- **Operations.ts** - Function imports, functions and actions
 - **Batch.ts** - Batch request support ($batch, changesets)
-- **Errors.ts** - Error types (ODataError, SapError, ParseError, EntityNotFoundError)
+- **Media.ts** - Media entity streams
+- **Sap.ts** - SAP Gateway CSRF token handling
+- **Errors.ts** - Error types (ParseError, SapError, ODataError, EntityNotFoundError, InvalidLiteralError, InvalidQueryError) and `catchODataError` / `catchODataV4Error`
+- **internal/** - Shared request pipeline (`internal/client.ts`: URL resolution, headers, tunneling, sap-client), CRUD implementation and duration helpers. Not exported from the package.
 
-Key design: Functions are exported both as namespace (`OData.get`) and individually for tree-shaking. All operations return `Effect<T, E, R>` with proper error typing.
+Key design: Functions are exported both as namespace (`OData.get`) and individually for tree-shaking. All operations return `Effect<T, E, R>` with proper error typing. `effect` is a peer dependency.
 
 ### Promise Package (odata-effect-promise)
 
-Wraps the Effect-based client for non-Effect codebases using `ManagedRuntime`. Provides `v2.ts` and `v4.ts` with Promise-returning functions that mirror the Effect API.
+Wraps the Effect-based client for non-Effect codebases using `ManagedRuntime`. `Runtime.ts` provides `createODataRuntime(config, httpClientLayer, options?)` and `toPromise(runtime)`, which run any core or generated operation as a Promise.
 
 ### Generator Package (odata-effect-generator)
 

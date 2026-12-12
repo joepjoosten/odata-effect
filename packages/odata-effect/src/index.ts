@@ -1,9 +1,25 @@
 /**
  * OData Batch Request Support.
  *
- * Supports OData $batch operations for executing multiple requests in a single HTTP call.
- * - V2: Multipart/mixed format only
- * - V4: Multipart/mixed or JSON format
+ * Supports OData `$batch` operations for executing multiple requests in a single HTTP call.
+ * - V2: multipart/mixed format
+ * - V4: multipart/mixed or JSON format
+ *
+ * **Request URLs.** The `url` of a batch request is relative to the service root.
+ * A leading `/` is stripped (`"/Products"` and `"Products"` are the same request);
+ * absolute URLs (`https://…`) are passed through unchanged.
+ *
+ * **Request ids.** Every request carries an id that is sent as its `Content-ID`
+ * (multipart) or `id` (JSON). Requests without an id get a sequential one
+ * (`"1"`, `"2"`, …, skipping ids already in use); changesets without an id get
+ * `"changeset_1"`, `"changeset_2"`, …. Ids must be unique within a batch.
+ * Responses are matched back to the request ids: by `Content-ID` when the
+ * server echoes it, otherwise by position.
+ *
+ * **Response count.** A batch response must contain one response per request.
+ * Fewer responses are accepted only when one of the returned responses failed
+ * (the service stops processing after the first failure unless
+ * `continueOnError` is set); any other mismatch fails with a `ParseError`.
  *
  * @since 1.0.0
  */
@@ -112,6 +128,15 @@ export * as Errors from "./Errors.js"
  *
  * Provides functionality for working with OData media entities (binary content).
  * Supports both V2 and V4 media handling.
+ *
+ * Paths are relative to the service root (a leading `/` is stripped); absolute
+ * URLs are requested as-is. Requests go through the shared OData client
+ * pipeline: `sap-client` is added when configured, and PUT/DELETE are tunneled
+ * through POST (`X-HTTP-Method`) when `useTunneling` is set.
+ *
+ * Errors: failed requests produce `ODataError` (V2: `SapError` for SAP Gateway
+ * error payloads) carrying the HTTP `status` and `responseBody`; undecodable
+ * response bodies produce `ParseError`.
  *
  * @since 1.0.0
  */

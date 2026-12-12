@@ -41,22 +41,22 @@ export * as Config from "./Config.js"
  * @example
  * ```ts
  * import { crud } from "@odata-effect/odata-effect/Crud"
- * import { Product, ProductId, EditableProduct } from "./Models"
+ * import { Product, EditableProduct } from "./Models"
  *
  * export const ProductService = crud({
  *   path: "Products",
  *   schema: Product,
  *   editableSchema: EditableProduct,
- *   idToKey: (id: ProductId) => typeof id === "number"
- *     ? { ID: String(id) }
- *     : { ID: String(id.id) }
+ *   // Key property name → EDM type, for keys that are not plain strings/integers
+ *   keyTypes: { ID: "Edm.Int32" },
+ *   idToKey: (id: number) => ({ ID: id })
  * })
  *
  * // Usage:
  * const products = yield* ProductService.getAll()
  * const product = yield* ProductService.getById(123)
  * const created = yield* ProductService.create({ name: "Widget", price: 9.99 })
- * yield* ProductService.update(123, { price: 12.99 })
+ * yield* ProductService.update(123, { price: 12.99 }, { etag: product.__metadata?.etag })
  * yield* ProductService.delete(123)
  * ```
  *
@@ -67,29 +67,22 @@ export * as Crud from "./Crud.js"
 /**
  * CRUD factory for OData V4 entity services.
  *
- * This module provides a factory function to create type-safe CRUD operations
- * for OData V4 entity sets. Instead of generating duplicate code for each entity,
- * use this factory with your entity schemas.
- *
  * @example
  * ```ts
  * import { crud } from "@odata-effect/odata-effect/CrudV4"
- * import { Person, PersonId, EditablePerson } from "./Models"
+ * import { Person, EditablePerson } from "./Models"
  *
  * export const PersonService = crud({
  *   path: "People",
  *   schema: Person,
  *   editableSchema: EditablePerson,
- *   idToKey: (id: PersonId) => typeof id === "string"
- *     ? { UserName: id }
- *     : { UserName: id.userName }
+ *   idToKey: (userName: string) => ({ UserName: userName })
  * })
  *
  * // Usage:
  * const people = yield* PersonService.getAll()
  * const person = yield* PersonService.getById("russellwhyte")
- * const created = yield* PersonService.create({ firstName: "John", lastName: "Doe" })
- * yield* PersonService.update("russellwhyte", { firstName: "Russell" })
+ * yield* PersonService.update("russellwhyte", { FirstName: "Russell" })
  * yield* PersonService.delete("russellwhyte")
  * ```
  *
@@ -99,6 +92,16 @@ export * as CrudV4 from "./CrudV4.js"
 
 /**
  * Error types for OData services.
+ *
+ * Every operation in this package fails with one of:
+ *
+ * - `ParseError` — the response body could not be decoded with the given schema.
+ * - `SapError` — the service answered with an SAP Gateway (OData V2) error payload.
+ * - `ODataError` — any other failure (transport errors, non-2xx responses, OData V4
+ *   error payloads, request encoding failures). `status`, `code` and `responseBody`
+ *   are filled in whenever the server sent a response.
+ * - `InvalidLiteralError` — a value could not be serialized as an OData literal
+ *   (for example a malformed GUID). Pure helpers throw it; operations fail with it.
  *
  * @since 1.0.0
  */
@@ -159,8 +162,12 @@ export * as ODataSchema from "./ODataSchema.js"
 /**
  * Shared OData URL value formatting for V2 and V4.
  *
- * Used by both QueryBuilder (for $filter expressions) and Operations (for function parameters).
- * Ensures consistent formatting of values in OData URLs.
+ * Used by QueryBuilder (for $filter expressions), Operations (for function
+ * parameters) and entity paths (for keys). Ensures consistent formatting of
+ * values in OData URLs.
+ *
+ * Formatting helpers throw an `InvalidLiteralError` when a value cannot be
+ * represented as a literal of the requested EDM type.
  *
  * @since 1.0.0
  */
@@ -200,7 +207,7 @@ export * as ODataV4 from "./ODataV4.js"
 /**
  * OData Operations - Function Imports and Actions.
  *
- * OData V2: Function Imports (GET or POST based on side effects)
+ * OData V2: Function Imports (GET or POST, as declared by `m:HttpMethod`)
  * OData V4: Functions (GET, no side effects) and Actions (POST, with side effects)
  *
  * @since 1.0.0

@@ -24,12 +24,22 @@
  */
 import * as Effect from "effect/Effect"
 import type { HttpBody, HttpClientError } from "effect/http"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { HttpClient, HttpClientRequest } from "effect/http"
+import * as Option from "effect/Option"
 import * as Schema from "effect/Schema"
+import * as Stream from "effect/Stream"
 import { ODataClientConfig } from "./Config.js"
-import type { ODataError, ParseError, SapError } from "./Errors.js"
-import { catchODataError, ParseError as ParseErrorTag } from "./Errors.js"
-import { formatEntityKey } from "./ODataUrlFormat.js"
+import type { InvalidLiteralError, ODataError, ParseError, SapError } from "./Errors.js"
+import { catchODataError } from "./Errors.js"
+import {
+  applyIfMatch,
+  decodeJsonBody,
+  makeODataHttpClient,
+  makeWriteRequest,
+  toServiceRelativePath,
+  type WriteMethod
+} from "./internal/client.js"
+import { type EntityKey, type EntityKeyOptions, formatEntityKey } from "./ODataUrlFormat.js"
 
 // Re-export config for backward compatibility
 export { ODataClientConfig, type ODataClientConfigService } from "./Config.js"
@@ -38,6 +48,8 @@ export { ODataClientConfig, type ODataClientConfigService } from "./Config.js"
 // Response Schemas
 // ============================================================================
 
+const optionalNullable = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
+
 /**
  * OData response wrapper for single entities.
  * Handles V2 format (`{ d: Entity }`) and V3/V4 format (entity at root with odata.metadata).
@@ -45,8 +57,6 @@ export { ODataClientConfig, type ODataClientConfigService } from "./Config.js"
  * @since 1.0.0
  * @category schemas
  */
-const optionalNullable = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
-
 export const ODataSingleResponse = <A, I, R>(schema: Schema.Codec<A, I, R>) =>
   Schema.Union([
     // V2: { d: Entity }
@@ -220,6 +230,7 @@ export interface ODataQueryOptions {
   readonly $orderby?: string
   readonly $top?: number
   readonly $skip?: number
+  /** V2 has no `$count` query option; `true` is sent as `$inlinecount=allpages`. */
   readonly $count?: boolean
   readonly $inlinecount?: "allpages" | "none"
 }
@@ -232,12 +243,11 @@ export interface ODataQueryOptions {
  */
 export interface ODataRequestOptions {
   /** ETag value for If-Match header (optimistic concurrency) */
-  readonly etag?: string
+  readonly etag?: string | undefined
   /** Set to true to use If-Match: * (force update/delete) */
-  readonly forceUpdate?: boolean
+  readonly forceUpdate?: boolean | undefined
 }
 
-// ============================================================================
 // Constants
 // ============================================================================
 
@@ -254,13 +264,13 @@ export const DEFAULT_HEADERS = {
 
 /**
  * Headers for OData V2 MERGE operations (used for PATCH semantics).
- * OData V2 doesn't support native PATCH, so we use POST with X-Http-Method: MERGE.
+ * OData V2 doesn't support native PATCH, so we use POST with X-HTTP-Method: MERGE.
  *
  * @since 1.0.0
  * @category constants
  */
 export const MERGE_HEADERS = {
-  "X-Http-Method": "MERGE"
+  "X-HTTP-Method": "MERGE"
 } as const
 
 // ============================================================================
@@ -268,19 +278,28 @@ export const MERGE_HEADERS = {
 // ============================================================================
 
 /**
- * Builds an entity path with the given ID.
+ * Builds an entity path with the given key.
+ *
+ * Pass `keyTypes` for key properties whose EDM type cannot be inferred from
+ * the JavaScript value (e.g. `{ ID: "Edm.Guid" }` → `Products(guid'…')`).
  *
  * @since 1.0.0
  * @category utils
  */
 export const buildEntityPath = (
   entitySet: string,
-  id: string | number | boolean | { [key: string]: string | number | boolean }
-): string => `${entitySet}(${formatEntityKey(id)})`
+  id: EntityKey,
+  options?: Omit<EntityKeyOptions, "version">
+): string => `${entitySet}(${formatEntityKey(id, { ...options, version: "V2" })})`
 
 /**
- * Extract the relative path from an absolute URI.
- * Deferred URIs in OData V2 are typically absolute URLs.
+ * Extract the path relative to the service root from a link returned by the
+ * service (deferred navigation URIs, `__next` links).
+ *
+ * The service path is matched regardless of the host, so links that carry an
+ * internal host name (common behind reverse proxies) still resolve against the
+ * configured base URL. Links that do not contain the service path are returned
+ * unchanged.
  *
  * @since 1.0.0
  * @category utils
@@ -289,18 +308,7 @@ export const extractRelativePath = (
   absoluteUri: string,
   baseUrl: string,
   servicePath: string
-): string => {
-  const fullPrefix = `${baseUrl}${servicePath}`
-  if (absoluteUri.startsWith(fullPrefix)) {
-    return absoluteUri.slice(fullPrefix.length)
-  }
-  // If the URI doesn't start with the expected prefix, try just the service path
-  if (absoluteUri.startsWith(servicePath)) {
-    return absoluteUri.slice(servicePath.length)
-  }
-  // Return as-is if we can't determine the relative path
-  return absoluteUri
-}
+): string => toServiceRelativePath(absoluteUri, { baseUrl, servicePath })
 
 // ============================================================================
 // Internal Helpers
@@ -315,11 +323,91 @@ const buildQueryString = (options?: ODataQueryOptions): string => {
   if (options.$orderby) params.push(`$orderby=${encodeURIComponent(options.$orderby)}`)
   if (options.$top !== undefined) params.push(`$top=${options.$top}`)
   if (options.$skip !== undefined) params.push(`$skip=${options.$skip}`)
-  if (options.$inlinecount) params.push(`$inlinecount=${options.$inlinecount}`)
+  const inlinecount = options.$inlinecount ?? (options.$count ? "allpages" : undefined)
+  if (inlinecount) params.push(`$inlinecount=${inlinecount}`)
   return params.length > 0 ? `?${params.join("&")}` : ""
 }
 
 const handleError = catchODataError("OData request failed")
+
+type ReadError = HttpClientError.HttpClientError | ParseError | SapError | ODataError
+
+const unwrapSingle = <A>(data: { readonly d: A } | A): A =>
+  data !== null && typeof data === "object" && "d" in data ? (data as { readonly d: A }).d : data as A
+
+const unwrapCollection = <A>(
+  data: { readonly d: { readonly results: ReadonlyArray<A> } } | { readonly d: ReadonlyArray<A> } | {
+    readonly value: ReadonlyArray<A>
+  }
+): ReadonlyArray<A> => {
+  if ("value" in data) return data.value
+  return Array.isArray(data.d) ? data.d : (data.d as { readonly results: ReadonlyArray<A> }).results
+}
+
+const execute = <A, I, R>(
+  request: HttpClientRequest.HttpClientRequest,
+  schema: Schema.Codec<A, I, R>,
+  parseMessage: string
+): Effect.Effect<A, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  Effect.gen(function*() {
+    const config = yield* ODataClientConfig
+    const client = makeODataHttpClient(config, yield* HttpClient.HttpClient, "V2")
+    const response = yield* client.execute(request)
+    return yield* decodeJsonBody(response, schema, parseMessage)
+  }).pipe(Effect.scoped, handleError)
+
+const executeVoid = <E>(
+  request: Effect.Effect<HttpClientRequest.HttpClientRequest, E, ODataClientConfig>
+): Effect.Effect<
+  void,
+  HttpClientError.HttpClientError | E | SapError | ODataError,
+  ODataClientConfig | HttpClient.HttpClient
+> =>
+  Effect.gen(function*() {
+    const config = yield* ODataClientConfig
+    const client = makeODataHttpClient(config, yield* HttpClient.HttpClient, "V2")
+    yield* client.execute(yield* request)
+  }).pipe(Effect.scoped, handleError)
+
+const toPagedResult = <A>(
+  data:
+    | {
+      readonly d: {
+        readonly results: ReadonlyArray<A>
+        readonly __count?: string | null | undefined
+        readonly __next?: string | null | undefined
+      }
+    }
+    | { readonly d: ReadonlyArray<A> }
+    | {
+      readonly value: ReadonlyArray<A>
+      readonly "odata.count"?: string | number | null | undefined
+      readonly "odata.nextLink"?: string | null | undefined
+    }
+): PagedResult<A> => {
+  const parseCount = (count: string | number | null | undefined): number | undefined => {
+    if (count === undefined || count === null) return undefined
+    const n = typeof count === "number" ? count : parseInt(count, 10)
+    return Number.isNaN(n) ? undefined : n
+  }
+  if ("value" in data) {
+    return {
+      results: data.value,
+      count: parseCount(data["odata.count"]),
+      nextLink: data["odata.nextLink"] ?? undefined
+    }
+  }
+  if (Array.isArray(data.d)) {
+    // Legacy format - no pagination metadata available
+    return { results: data.d, count: undefined, nextLink: undefined }
+  }
+  const d = data.d as {
+    readonly results: ReadonlyArray<A>
+    readonly __count?: string | null
+    readonly __next?: string | null
+  }
+  return { results: d.results, count: parseCount(d.__count), nextLink: d.__next ?? undefined }
+}
 
 // ============================================================================
 // Standalone Tree-Shakable Functions
@@ -341,44 +429,16 @@ export const get = <A, I, R>(
   path: string,
   schema: Schema.Codec<A, I, R>,
   options?: ODataQueryOptions
-): Effect.Effect<
-  A,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const url = `${path}${buildQueryString(options)}`
-  const responseSchema = ODataSingleResponse(schema)
-
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      )
-    )
-
-    const request = HttpClientRequest.get(url)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) => new ParseErrorTag({ message: "Failed to parse OData response body", cause: error }))
-    )
-    // Handle V2 ({ d: Entity }) and V3/V4 (Entity at root) formats
-    if (data !== null && typeof data === "object" && "d" in data) {
-      return (data as { readonly d: A }).d
-    }
-    // V3/V4 format - entity is already parsed by schema
-    return data as A
-  }).pipe(Effect.scoped, handleError)
-}
+): Effect.Effect<A, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  execute(
+    HttpClientRequest.get(`${path}${buildQueryString(options)}`),
+    ODataSingleResponse(schema),
+    "Failed to parse OData response body"
+  ).pipe(Effect.map(unwrapSingle))
 
 /**
- * Fetch a collection of entities.
+ * Fetch a collection of entities (the first page only; see `streamCollection`
+ * to follow server-driven paging).
  *
  * @since 1.0.0
  * @category operations
@@ -387,46 +447,15 @@ export const getCollection = <A, I, R>(
   path: string,
   schema: Schema.Codec<A, I, R>,
   options?: ODataQueryOptions
-): Effect.Effect<
-  ReadonlyArray<A>,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const url = `${path}${buildQueryString(options)}`
-  const responseSchema = ODataCollectionResponse(schema)
-
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      )
-    )
-
-    const request = HttpClientRequest.get(url)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse OData collection response body", cause: error })
-      )
-    )
-    // Handle V2 ({ d: { results: [...] } }, { d: [...] }) and V3/V4 ({ value: [...] }) formats
-    if ("value" in data) {
-      return data.value // V3/V4 format
-    }
-    const results = Array.isArray(data.d) ? data.d : (data.d as { readonly results: ReadonlyArray<A> }).results
-    return results
-  }).pipe(Effect.scoped, handleError)
-}
+): Effect.Effect<ReadonlyArray<A>, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  execute(
+    HttpClientRequest.get(`${path}${buildQueryString(options)}`),
+    ODataCollectionResponse(schema),
+    "Failed to parse OData collection response body"
+  ).pipe(Effect.map(unwrapCollection))
 
 /**
- * Fetch a collection with pagination metadata.
+ * Fetch a collection with pagination metadata (`count`, `nextLink`).
  *
  * @since 1.0.0
  * @category operations
@@ -435,71 +464,60 @@ export const getCollectionPaged = <A, I, R>(
   path: string,
   schema: Schema.Codec<A, I, R>,
   options?: ODataQueryOptions
-): Effect.Effect<
-  PagedResult<A>,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const url = `${path}${buildQueryString(options)}`
-  const responseSchema = ODataCollectionResponseWithMeta(schema)
+): Effect.Effect<PagedResult<A>, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  execute(
+    HttpClientRequest.get(`${path}${buildQueryString(options)}`),
+    ODataCollectionResponseWithMeta(schema),
+    "Failed to parse OData paged response body"
+  ).pipe(Effect.map(toPagedResult))
 
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
+/**
+ * Fetch the page a `nextLink` (V2 `__next`) points to.
+ *
+ * The link may be absolute; it is resolved against the configured service root
+ * so that internal host names in server-generated links are not followed.
+ *
+ * @since 1.4.0
+ * @category operations
+ */
+export const getNextPage = <A, I, R>(
+  nextLink: string,
+  schema: Schema.Codec<A, I, R>
+): Effect.Effect<PagedResult<A>, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  Effect.flatMap(Effect.service(ODataClientConfig), (config) =>
+    execute(
+      HttpClientRequest.get(toServiceRelativePath(nextLink, config)),
+      ODataCollectionResponseWithMeta(schema),
+      "Failed to parse OData paged response body"
+    ).pipe(Effect.map(toPagedResult)))
 
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
+/**
+ * Stream every entity of a collection, following server-driven paging
+ * (`__next` links) until the last page.
+ *
+ * @since 1.4.0
+ * @category operations
+ * @example
+ * ```ts
+ * import { OData } from "@odata-effect/odata-effect"
+ * import * as Stream from "effect/Stream"
+ *
+ * const all = yield* OData.streamCollection("Products", ProductSchema).pipe(Stream.runCollect)
+ * ```
+ */
+export const streamCollection = <A, I, R>(
+  path: string,
+  schema: Schema.Codec<A, I, R>,
+  options?: ODataQueryOptions
+): Stream.Stream<A, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  Stream.paginate(
+    Option.none<string>(),
+    (nextLink) =>
+      Effect.map(
+        Option.isSome(nextLink) ? getNextPage(nextLink.value, schema) : getCollectionPaged(path, schema, options),
+        (page) => [page.results, page.nextLink ? Option.some(Option.some(page.nextLink)) : Option.none()] as const
       )
-    )
-
-    const request = HttpClientRequest.get(url)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse OData paged response body", cause: error })
-      )
-    )
-    // Handle V2 and V3/V4 formats
-    if ("value" in data) {
-      // V3/V4 format: { value: [...], odata.count?, odata.nextLink? }
-      const v3Data = data as {
-        readonly value: ReadonlyArray<A>
-        readonly "odata.count"?: string | number
-        readonly "odata.nextLink"?: string
-      }
-      const count = v3Data["odata.count"]
-      return {
-        results: v3Data.value,
-        count: count !== undefined ? (typeof count === "number" ? count : parseInt(count, 10)) : undefined,
-        nextLink: v3Data["odata.nextLink"] ?? undefined
-      }
-    }
-    // V2 formats
-    if (Array.isArray(data.d)) {
-      // Legacy format - no pagination metadata available
-      return {
-        results: data.d,
-        count: undefined,
-        nextLink: undefined
-      }
-    }
-    const d = data.d as {
-      readonly results: ReadonlyArray<A>
-      readonly __count?: string
-      readonly __next?: string
-    }
-    return {
-      results: d.results,
-      count: d.__count !== undefined ? parseInt(d.__count, 10) : undefined,
-      nextLink: d.__next ?? undefined
-    }
-  }).pipe(Effect.scoped, handleError)
-}
+  )
 
 /**
  * Fetch a single property value.
@@ -511,37 +529,12 @@ export const getValue = <A, I, R>(
   path: string,
   propertyName: string,
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<
-  A,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const responseSchema = ODataValueResponse(propertyName, schema)
-
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      )
-    )
-
-    const request = HttpClientRequest.get(path)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse OData value response body", cause: error })
-      )
-    )
-    return (data.d as Record<string, A>)[propertyName]
-  }).pipe(Effect.scoped, handleError)
-}
+): Effect.Effect<A, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  execute(
+    HttpClientRequest.get(path),
+    ODataValueResponse(propertyName, schema),
+    "Failed to parse OData value response body"
+  ).pipe(Effect.map((data) => (data.d as Record<string, A>)[propertyName]))
 
 /**
  * Fetch a complex property.
@@ -552,41 +545,12 @@ export const getValue = <A, I, R>(
 export const getComplex = <A, I, R>(
   path: string,
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<
-  A,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const responseSchema = ODataSingleResponse(schema)
-
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      )
-    )
-
-    const request = HttpClientRequest.get(path)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse OData complex response body", cause: error })
-      )
-    )
-    // Handle V2 ({ d: Entity }) and V3/V4 (Entity at root) formats
-    if (data !== null && typeof data === "object" && "d" in data) {
-      return (data as { readonly d: A }).d
-    }
-    return data as A
-  }).pipe(Effect.scoped, handleError)
-}
+): Effect.Effect<A, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  execute(
+    HttpClientRequest.get(path),
+    ODataSingleResponse(schema),
+    "Failed to parse OData complex response body"
+  ).pipe(Effect.map(unwrapSingle))
 
 /**
  * Expand a deferred navigation property.
@@ -597,43 +561,13 @@ export const getComplex = <A, I, R>(
 export const expandDeferred = <A, I, R>(
   deferred: { readonly __deferred: { readonly uri: string } },
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<
-  A,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const responseSchema = ODataSingleResponse(schema)
-
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      )
-    )
-
-    const uri = deferred.__deferred.uri
-    const relativePath = extractRelativePath(uri, config.baseUrl, config.servicePath)
-    const request = HttpClientRequest.get(relativePath)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse deferred OData response body", cause: error })
-      )
-    )
-    // Handle V2 ({ d: Entity }) and V3/V4 (Entity at root) formats
-    if (data !== null && typeof data === "object" && "d" in data) {
-      return (data as { readonly d: A }).d
-    }
-    return data as A
-  }).pipe(Effect.scoped, handleError)
-}
+): Effect.Effect<A, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  Effect.flatMap(Effect.service(ODataClientConfig), (config) =>
+    execute(
+      HttpClientRequest.get(toServiceRelativePath(deferred.__deferred.uri, config)),
+      ODataSingleResponse(schema),
+      "Failed to parse deferred OData response body"
+    ).pipe(Effect.map(unwrapSingle)))
 
 /**
  * Expand a deferred navigation property collection.
@@ -644,44 +578,13 @@ export const expandDeferred = <A, I, R>(
 export const expandDeferredCollection = <A, I, R>(
   deferred: { readonly __deferred: { readonly uri: string } },
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<
-  ReadonlyArray<A>,
-  HttpClientError.HttpClientError | ParseError | SapError | ODataError,
-  R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const responseSchema = ODataCollectionResponse(schema)
-
-  return Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      )
-    )
-
-    const uri = deferred.__deferred.uri
-    const relativePath = extractRelativePath(uri, config.baseUrl, config.servicePath)
-    const request = HttpClientRequest.get(relativePath)
-    const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse deferred OData collection response body", cause: error })
-      )
-    )
-    // Handle V2 ({ d: { results: [...] } }, { d: [...] }) and V3/V4 ({ value: [...] }) formats
-    if ("value" in data) {
-      return data.value // V3/V4 format
-    }
-    const results = Array.isArray(data.d) ? data.d : (data.d as { readonly results: ReadonlyArray<A> }).results
-    return results
-  }).pipe(Effect.scoped, handleError)
-}
+): Effect.Effect<ReadonlyArray<A>, ReadError, R | ODataClientConfig | HttpClient.HttpClient> =>
+  Effect.flatMap(Effect.service(ODataClientConfig), (config) =>
+    execute(
+      HttpClientRequest.get(toServiceRelativePath(deferred.__deferred.uri, config)),
+      ODataCollectionResponse(schema),
+      "Failed to parse deferred OData collection response body"
+    ).pipe(Effect.map(unwrapCollection)))
 
 /**
  * Create a new entity.
@@ -698,44 +601,40 @@ export const post = <A, I, R, B, BI>(
   A,
   HttpClientError.HttpClientError | HttpBody.HttpBodyError | ParseError | SapError | ODataError,
   R | ODataClientConfig | HttpClient.HttpClient
-> => {
-  const wrappedResponseSchema = ODataSingleResponse(responseSchema)
-
-  return Effect.gen(function*() {
+> =>
+  Effect.gen(function*() {
     const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Content-Type", "application/json")
-      )
-    )
-
-    const baseRequest = HttpClientRequest.post(path)
-    const request = yield* HttpClientRequest.schemaBodyJson(bodySchema)(baseRequest, body)
+    const client = makeODataHttpClient(config, yield* HttpClient.HttpClient, "V2")
+    const request = yield* HttpClientRequest.schemaBodyJson(bodySchema)(HttpClientRequest.post(path), body)
     const response = yield* client.execute(request)
-    const data = yield* HttpClientResponse.schemaBodyJson(wrappedResponseSchema)(response).pipe(
-      Effect.mapError((error) =>
-        new ParseErrorTag({ message: "Failed to parse OData create response body", cause: error })
-      )
+    const data = yield* decodeJsonBody(
+      response,
+      ODataSingleResponse(responseSchema),
+      "Failed to parse OData create response body"
     )
-    // Handle V2 ({ d: Entity }) and V3/V4 (Entity at root) formats
-    if (data !== null && typeof data === "object" && "d" in data) {
-      return (data as { readonly d: A }).d
-    }
-    return data as A
+    return unwrapSingle(data)
   }).pipe(Effect.scoped, handleError)
-}
+
+const write = <B, BI>(
+  method: WriteMethod,
+  path: string,
+  body: B,
+  bodySchema: Schema.Codec<B, BI>,
+  requestOptions?: ODataRequestOptions
+) =>
+  executeVoid(
+    Effect.flatMap(Effect.service(ODataClientConfig), (config) =>
+      HttpClientRequest.schemaBodyJson(bodySchema)(
+        applyIfMatch(makeWriteRequest(config, method, path), requestOptions),
+        body
+      ))
+  )
 
 /**
- * Update an entity using PATCH (MERGE in V2).
+ * Partially update an entity (MERGE semantics).
+ *
+ * OData V2 has no PATCH; the request is sent as `POST` with
+ * `X-HTTP-Method: MERGE`.
  *
  * @since 1.0.0
  * @category operations
@@ -749,41 +648,27 @@ export const patch = <B, BI>(
   void,
   HttpClientError.HttpClientError | HttpBody.HttpBodyError | SapError | ODataError,
   ODataClientConfig | HttpClient.HttpClient
-> =>
-  Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Accept", "application/json")
-      ),
-      HttpClient.mapRequest(
-        HttpClientRequest.setHeader("Content-Type", "application/json")
-      )
-    )
-
-    // OData V2 uses POST with X-Http-Method: MERGE header
-    let baseRequest = HttpClientRequest.post(path).pipe(
-      HttpClientRequest.setHeader("X-Http-Method", "MERGE")
-    )
-
-    if (requestOptions?.forceUpdate) {
-      baseRequest = HttpClientRequest.setHeader("If-Match", "*")(baseRequest)
-    } else if (requestOptions?.etag) {
-      baseRequest = HttpClientRequest.setHeader("If-Match", requestOptions.etag)(baseRequest)
-    }
-
-    const request = yield* HttpClientRequest.schemaBodyJson(bodySchema)(baseRequest, body)
-    yield* client.execute(request)
-  }).pipe(Effect.scoped, handleError)
+> => write("MERGE", path, body, bodySchema, requestOptions)
 
 /**
- * Delete an entity.
+ * Replace an entity (PUT). Tunneled through POST when `useTunneling` is set.
+ *
+ * @since 1.4.0
+ * @category operations
+ */
+export const put = <B, BI>(
+  path: string,
+  body: B,
+  bodySchema: Schema.Codec<B, BI>,
+  requestOptions?: ODataRequestOptions
+): Effect.Effect<
+  void,
+  HttpClientError.HttpClientError | HttpBody.HttpBodyError | SapError | ODataError,
+  ODataClientConfig | HttpClient.HttpClient
+> => write("PUT", path, body, bodySchema, requestOptions)
+
+/**
+ * Delete an entity. Tunneled through POST when `useTunneling` is set.
  *
  * @since 1.0.0
  * @category operations
@@ -796,32 +681,10 @@ export const del = (
   HttpClientError.HttpClientError | SapError | ODataError,
   ODataClientConfig | HttpClient.HttpClient
 > =>
-  Effect.gen(function*() {
-    const config = yield* ODataClientConfig
-    const httpClient = yield* HttpClient.HttpClient
-
-    const client = httpClient.pipe(
-      HttpClient.filterStatusOk,
-      HttpClient.mapRequest(
-        HttpClientRequest.prependUrl(`${config.baseUrl}${config.servicePath}`)
-      )
-    )
-
-    // Use POST with X-HTTP-Method header when tunneling is enabled
-    let request = config.useTunneling
-      ? HttpClientRequest.post(path).pipe(
-        HttpClientRequest.setHeader("X-HTTP-Method", "DELETE")
-      )
-      : HttpClientRequest.delete(path)
-
-    if (requestOptions?.forceUpdate) {
-      request = HttpClientRequest.setHeader("If-Match", "*")(request)
-    } else if (requestOptions?.etag) {
-      request = HttpClientRequest.setHeader("If-Match", requestOptions.etag)(request)
-    }
-
-    yield* client.execute(request)
-  }).pipe(Effect.scoped, handleError)
+  executeVoid(
+    Effect.map(Effect.service(ODataClientConfig), (config) =>
+      applyIfMatch(makeWriteRequest(config, "DELETE", path), requestOptions))
+  )
 
 // Alias for nice naming
 export { del as delete }
@@ -832,7 +695,6 @@ export { del as delete }
 
 /**
  * Combined error type for OData read operations.
- * Use this in explicit return types to avoid exposing @effect/platform types.
  *
  * @since 1.0.0
  * @category types
@@ -840,8 +702,15 @@ export { del as delete }
 export type ODataClientError = HttpClientError.HttpClientError | ParseError | SapError | ODataError
 
 /**
+ * Errors raised while serializing request values (keys, parameters).
+ *
+ * @since 1.4.0
+ * @category types
+ */
+export type ODataRequestError = InvalidLiteralError
+
+/**
  * Combined dependencies for OData operations.
- * Use this in explicit return types to avoid exposing @effect/platform types.
  *
  * @since 1.0.0
  * @category types

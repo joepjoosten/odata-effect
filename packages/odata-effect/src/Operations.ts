@@ -1,7 +1,7 @@
 /**
  * OData Operations - Function Imports and Actions.
  *
- * OData V2: Function Imports (GET or POST based on side effects)
+ * OData V2: Function Imports (GET or POST, as declared by `m:HttpMethod`)
  * OData V4: Functions (GET, no side effects) and Actions (POST, with side effects)
  *
  * @since 1.0.0
@@ -10,15 +10,15 @@ import type * as BigDecimal from "effect/BigDecimal"
 import type * as DateTime from "effect/DateTime"
 import type * as Duration from "effect/Duration"
 import * as Effect from "effect/Effect"
-import type { HttpClientError } from "effect/http"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { type HttpBody, type HttpClient, type HttpClientError, HttpClientRequest } from "effect/http"
 import * as Schema from "effect/Schema"
 import type { ODataClientConfigService } from "./Config.js"
-import type { ODataError, ParseError } from "./Errors.js"
-import { catchODataError } from "./Errors.js"
+import type { ODataError, ParseError, SapError } from "./Errors.js"
+import { catchODataError, catchODataV4Error, InvalidLiteralError } from "./Errors.js"
+import { decodeJsonBody, makeODataHttpClient, type ODataVersion } from "./internal/client.js"
 import { ODataCollectionResponse, ODataSingleResponse } from "./OData.js"
 import type { Int64 } from "./ODataSchema.js"
-import { encodeUrlValue, formatV2UrlValue, formatV4UrlValue } from "./ODataUrlFormat.js"
+import { encodeLiteral, formatTypedUrlValue } from "./ODataUrlFormat.js"
 import { ODataV4CollectionResponse, ODataV4ValueResponse } from "./ODataV4.js"
 
 // ============================================================================
@@ -26,15 +26,7 @@ import { ODataV4CollectionResponse, ODataV4ValueResponse } from "./ODataV4.js"
 // ============================================================================
 
 /**
- * Parameters for an OData operation.
- *
- * Supports primitive types, Effect types, and JavaScript Date:
- * - `string`, `number`, `boolean` - Basic primitives
- * - `Date` - JavaScript Date (serialized as ISO datetime)
- * - `DateTime.Utc`, `DateTime.Zoned` - Effect DateTime types
- * - `Duration.Duration` - Effect Duration type (serialized as ISO 8601 duration)
- * - `Int64` - OData Int64 type (V2: serialized with 'L' suffix)
- * - `BigDecimal.BigDecimal` - Effect BigDecimal type (V2: serialized with 'M' suffix)
+ * Parameter values for function imports and functions.
  *
  * @since 1.0.0
  * @category models
@@ -55,76 +47,153 @@ export type OperationParameters = Record<
 >
 
 /**
- * Return type specification for operations.
+ * Return type categories for operations.
  *
  * @since 1.0.0
  * @category models
  */
 export type OperationReturnType = "void" | "entity" | "collection" | "primitive"
 
+/**
+ * Options for serializing operation parameters.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export interface ParameterFormatOptions {
+  /**
+   * EDM type of each parameter (e.g. `{ ID: "Edm.Guid", Kind: "NS.Color" }`),
+   * for types that cannot be inferred from the JavaScript value.
+   */
+  readonly parameterTypes?: Readonly<Record<string, string>> | undefined
+}
+
+const formatParameters = (
+  version: ODataVersion,
+  parameters: OperationParameters | undefined,
+  options: ParameterFormatOptions | undefined
+): Array<readonly [string, string]> =>
+  Object.entries(parameters ?? {})
+    .filter((entry): entry is [string, NonNullable<OperationParameters[string]> | null] => entry[1] !== undefined)
+    .map(([key, value]) =>
+      [
+        key,
+        encodeLiteral(formatTypedUrlValue(value, { version, edmType: options?.parameterTypes?.[key] }))
+      ] as const
+    )
+
+// ============================================================================
+// Shared execution
+// ============================================================================
+
+type Request = HttpClientRequest.HttpClientRequest
+
+const buildRequest = <E>(
+  build: () => Request,
+  body?: { readonly value: unknown; readonly schema?: Schema.Codec<unknown, unknown> | undefined }
+): Effect.Effect<Request, InvalidLiteralError | HttpBody.HttpBodyError | E> =>
+  Effect.try({
+    try: build,
+    catch: (cause) =>
+      cause instanceof InvalidLiteralError
+        ? cause
+        : new InvalidLiteralError({ message: cause instanceof Error ? cause.message : String(cause) })
+  }).pipe(
+    Effect.flatMap((request) => {
+      if (body === undefined || body.value === undefined) return Effect.succeed(request)
+      return body.schema
+        ? HttpClientRequest.schemaBodyJson(body.schema)(request, body.value)
+        : HttpClientRequest.bodyJson(request, body.value)
+    })
+  )
+
+const run = <A, I, R>(
+  version: ODataVersion,
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  request: Effect.Effect<Request, InvalidLiteralError | HttpBody.HttpBodyError>,
+  schema: Schema.Codec<A, I, R> | undefined,
+  parseMessage: string
+): Effect.Effect<A | undefined, unknown, R> =>
+  Effect.gen(function*() {
+    const response = yield* makeODataHttpClient(config, client, version).execute(yield* request)
+    if (schema === undefined) return undefined
+    return yield* decodeJsonBody(response, schema, parseMessage)
+  }).pipe(Effect.scoped)
+
 // ============================================================================
 // V2 Function Imports
 // ============================================================================
 
 /**
- * Options for V2 function import calls.
+ * Options for V2 function import execution.
  *
  * @since 1.0.0
  * @category models
  */
-export interface FunctionImportOptions {
-  /** HTTP method to use (default: GET for queries, POST for actions) */
-  readonly method?: "GET" | "POST"
+export interface FunctionImportOptions extends ParameterFormatOptions {
+  /**
+   * HTTP method, as declared by the function import's `m:HttpMethod`.
+   * Defaults to POST for `executeFunctionImportVoid` and GET otherwise.
+   */
+  readonly method?: "GET" | "POST" | undefined
 }
 
 /**
- * Format a V2 parameter for URL query string.
- * Strings are URL-encoded for safe transmission.
+ * Build URL for a V2 function import, e.g. `GetProducts?Name='O''Brien'&Since=datetime'…'`.
+ *
+ * Throws `InvalidLiteralError` when a parameter cannot be serialized.
  *
  * @since 1.0.0
- * @category utils
- */
-const formatV2Parameter = (key: string, value: NonNullable<OperationParameters[string]>): string => {
-  if (typeof value === "string") {
-    // URL-encode string values for query parameters
-    return `${key}='${encodeUrlValue(value)}'`
-  }
-  return `${key}=${formatV2UrlValue(value)}`
-}
-
-/**
- * Build a function import URL with parameters.
- *
- * @since 1.0.0
- * @category utils
+ * @category url
  */
 export const buildFunctionImportUrl = (
   functionName: string,
-  parameters?: OperationParameters
+  parameters?: OperationParameters,
+  options?: ParameterFormatOptions
 ): string => {
-  if (!parameters || Object.keys(parameters).length === 0) {
-    return functionName
-  }
-
-  const params = Object.entries(parameters)
-    .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => {
-      if (value === null) {
-        return `${key}=null`
-      }
-      return formatV2Parameter(key, value!)
-    })
+  const params = formatParameters("V2", parameters, options)
+    .map(([key, value]) => `${encodeURIComponent(key)}=${value}`)
     .join("&")
-
-  if (!params) {
-    return functionName
-  }
-
-  return `${functionName}?${params}`
+  return params ? `${functionName}?${params}` : functionName
 }
 
 /**
- * Execute a V2 function import that returns void.
+ * Errors of V2 function imports.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export type FunctionImportError =
+  | HttpClientError.HttpClientError
+  | ParseError
+  | SapError
+  | ODataError
+  | InvalidLiteralError
+
+const runFunctionImport = <A, I, R>(
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  functionName: string,
+  parameters: OperationParameters | undefined,
+  options: FunctionImportOptions | undefined,
+  defaultMethod: "GET" | "POST",
+  schema?: Schema.Codec<A, I, R>
+) =>
+  run(
+    "V2",
+    client,
+    config,
+    buildRequest(() => {
+      const url = buildFunctionImportUrl(functionName, parameters, options)
+      return (options?.method ?? defaultMethod) === "GET" ? HttpClientRequest.get(url) : HttpClientRequest.post(url)
+    }),
+    schema,
+    "Failed to parse function import response body"
+  ).pipe(catchODataError("Function import failed")) as Effect.Effect<A, FunctionImportError, R>
+
+/**
+ * Execute a V2 function import that returns nothing.
  *
  * @since 1.0.0
  * @category operations
@@ -135,29 +204,8 @@ export const executeFunctionImportVoid = (
   functionName: string,
   parameters?: OperationParameters,
   options?: FunctionImportOptions
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${buildFunctionImportUrl(functionName, parameters)}`
-  const method = options?.method ?? "POST"
-
-  return Effect.gen(function*() {
-    const request = method === "GET"
-      ? HttpClientRequest.get(url)
-      : HttpClientRequest.post(url)
-
-    const configuredRequest = request.pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json")
-    )
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(configuredRequest)
-    )
-  }).pipe(
-    Effect.scoped,
-    catchODataError("Function import failed")
-  )
-}
+): Effect.Effect<void, FunctionImportError, never> =>
+  runFunctionImport<void, void, never>(client, config, functionName, parameters, options, "POST")
 
 /**
  * Execute a V2 function import that returns a single entity.
@@ -172,36 +220,12 @@ export const executeFunctionImportEntity = <A, I, R>(
   schema: Schema.Codec<A, I, R>,
   parameters?: OperationParameters,
   options?: FunctionImportOptions
-): Effect.Effect<A, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${buildFunctionImportUrl(functionName, parameters)}`
-  const method = options?.method ?? "GET"
-  const responseSchema = ODataSingleResponse(schema)
-
-  return Effect.gen(function*() {
-    const request = method === "GET"
-      ? HttpClientRequest.get(url)
-      : HttpClientRequest.post(url)
-
-    const configuredRequest = request.pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json")
+): Effect.Effect<A, FunctionImportError, R> =>
+  runFunctionImport(client, config, functionName, parameters, options, "GET", ODataSingleResponse(schema)).pipe(
+    Effect.map((data) =>
+      data !== null && typeof data === "object" && "d" in data ? (data as { readonly d: A }).d : data as A
     )
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(configuredRequest)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    // Handle V2 ({ d: Entity }) and V3/V4 (Entity at root) formats
-    if (data !== null && typeof data === "object" && "d" in data) {
-      return (data as { readonly d: A }).d
-    }
-    return data as A
-  }).pipe(
-    Effect.scoped,
-    catchODataError("Function import failed")
   )
-}
 
 /**
  * Execute a V2 function import that returns a collection.
@@ -216,40 +240,17 @@ export const executeFunctionImportCollection = <A, I, R>(
   schema: Schema.Codec<A, I, R>,
   parameters?: OperationParameters,
   options?: FunctionImportOptions
-): Effect.Effect<ReadonlyArray<A>, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${buildFunctionImportUrl(functionName, parameters)}`
-  const method = options?.method ?? "GET"
-  const responseSchema = ODataCollectionResponse(schema)
-
-  return Effect.gen(function*() {
-    const request = method === "GET"
-      ? HttpClientRequest.get(url)
-      : HttpClientRequest.post(url)
-
-    const configuredRequest = request.pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json")
-    )
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(configuredRequest)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    // Handle V2 ({ d: { results: [...] } }, { d: [...] }) and V3/V4 ({ value: [...] }) formats
-    if ("value" in data) {
-      return data.value // V3/V4 format
-    }
-    const results = Array.isArray(data.d) ? data.d : (data.d as { readonly results: ReadonlyArray<A> }).results
-    return results
-  }).pipe(
-    Effect.scoped,
-    catchODataError("Function import failed")
+): Effect.Effect<ReadonlyArray<A>, FunctionImportError, R> =>
+  runFunctionImport(client, config, functionName, parameters, options, "GET", ODataCollectionResponse(schema)).pipe(
+    Effect.map((data) => {
+      if ("value" in data) return data.value
+      return Array.isArray(data.d) ? data.d : (data.d as { readonly results: ReadonlyArray<A> }).results
+    })
   )
-}
 
 /**
- * Execute a V2 function import that returns a primitive value.
+ * Execute a V2 function import that returns a primitive value
+ * (`{ d: { <FunctionName>: value } }`).
  *
  * @since 1.0.0
  * @category operations
@@ -262,116 +263,99 @@ export const executeFunctionImportPrimitive = <A, I, R>(
   schema: Schema.Codec<A, I, R>,
   parameters?: OperationParameters,
   options?: FunctionImportOptions
-): Effect.Effect<A, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${buildFunctionImportUrl(functionName, parameters)}`
-  const method = options?.method ?? "GET"
-  const responseSchema = Schema.Struct({
-    d: Schema.Struct({
-      [propertyName]: schema
-    })
-  })
-
-  return Effect.gen(function*() {
-    const request = method === "GET"
-      ? HttpClientRequest.get(url)
-      : HttpClientRequest.post(url)
-
-    const configuredRequest = request.pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json")
-    )
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(configuredRequest)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    return (data.d as Record<string, A>)[propertyName]
-  }).pipe(
-    Effect.scoped,
-    catchODataError("Function import failed")
-  )
-}
+): Effect.Effect<A, FunctionImportError, R> =>
+  runFunctionImport(
+    client,
+    config,
+    functionName,
+    parameters,
+    options,
+    "GET",
+    Schema.Struct({ d: Schema.Struct({ [propertyName]: schema }) })
+  ).pipe(Effect.map((data) => (data.d as Record<string, A>)[propertyName]))
 
 // ============================================================================
 // V4 Functions and Actions
 // ============================================================================
 
-/**
- * Format a V4 parameter for URL.
- * Strings are URL-encoded for safe transmission.
- *
- * @since 1.0.0
- * @category utils
- */
-const formatV4Parameter = (key: string, value: NonNullable<OperationParameters[string]>): string => {
-  if (typeof value === "string") {
-    // URL-encode string values for query parameters
-    return `${key}='${encodeUrlValue(value)}'`
-  }
-  return `${key}=${formatV4UrlValue(value)}`
-}
+const v4ParameterList = (parameters?: OperationParameters, options?: ParameterFormatOptions): string =>
+  formatParameters("V4", parameters, options)
+    .map(([key, value]) => `${encodeURIComponent(key)}=${value}`)
+    .join(",")
 
 /**
- * Build a V4 function URL with parameters.
- * V4 functions use parentheses for parameters: Function(param1=value1,param2=value2)
+ * Build URL for a V4 function, e.g. `GetNearestAirport(lat=33.0,lon=-118.0)`.
+ *
+ * Throws `InvalidLiteralError` when a parameter cannot be serialized.
  *
  * @since 1.0.0
- * @category utils
+ * @category url
  */
 export const buildV4FunctionUrl = (
   functionName: string,
-  parameters?: OperationParameters
-): string => {
-  if (!parameters || Object.keys(parameters).length === 0) {
-    return `${functionName}()`
-  }
-
-  const params = Object.entries(parameters)
-    .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => {
-      if (value === null) {
-        return `${key}=null`
-      }
-      return formatV4Parameter(key, value!)
-    })
-    .join(",")
-
-  return `${functionName}(${params})`
-}
+  parameters?: OperationParameters,
+  options?: ParameterFormatOptions
+): string => `${functionName}(${v4ParameterList(parameters, options)})`
 
 /**
- * Build a V4 bound function/action URL.
+ * Build URL for a V4 bound operation, e.g. `People('russell')/NS.GetFriends()`.
+ * Actions take no URL parameters: pass their parameters as the request body.
  *
  * @since 1.0.0
- * @category utils
+ * @category url
  */
 export const buildV4BoundOperationUrl = (
   entityPath: string,
   namespace: string,
   operationName: string,
-  parameters?: OperationParameters
-): string => {
-  const qualifiedName = `${namespace}.${operationName}`
-  if (!parameters || Object.keys(parameters).length === 0) {
-    return `${entityPath}/${qualifiedName}()`
-  }
-
-  const params = Object.entries(parameters)
-    .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => {
-      if (value === null) {
-        return `${key}=null`
-      }
-      return formatV4Parameter(key, value!)
-    })
-    .join(",")
-
-  return `${entityPath}/${qualifiedName}(${params})`
-}
+  parameters?: OperationParameters,
+  options?: ParameterFormatOptions
+): string => `${entityPath}/${namespace}.${operationName}(${v4ParameterList(parameters, options)})`
 
 /**
- * Execute a V4 function (GET, no side effects) that returns void.
+ * Errors of V4 functions and actions.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export type V4OperationError = HttpClientError.HttpClientError | ParseError | ODataError | InvalidLiteralError
+
+/**
+ * An operation URL, or a function producing it. Pass a function when building
+ * the URL may throw (`InvalidLiteralError`), so the failure surfaces as a typed
+ * error of the returned Effect.
+ *
+ * @since 1.4.0
+ * @category models
+ */
+export type OperationUrl = string | (() => string)
+
+const runV4 = <A, I, R>(
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  method: "GET" | "POST",
+  url: OperationUrl,
+  schema: Schema.Codec<A, I, R> | undefined,
+  message: string,
+  body?: { readonly value: unknown; readonly schema?: Schema.Codec<unknown, unknown> | undefined }
+) =>
+  run(
+    "V4",
+    client,
+    config,
+    buildRequest(() => {
+      const resolved = typeof url === "function" ? url() : url
+      return method === "GET" ? HttpClientRequest.get(resolved) : HttpClientRequest.post(resolved)
+    }, body),
+    schema,
+    `Failed to parse ${message} response body`
+  ).pipe(catchODataV4Error(`${message} failed`)) as Effect.Effect<A, V4OperationError, R>
+
+const actionBody = <B, BI>(body: B | undefined, bodySchema: Schema.Codec<B, BI> | undefined) =>
+  body === undefined ? undefined : { value: body, schema: bodySchema as Schema.Codec<unknown, unknown> | undefined }
+
+/**
+ * Execute a V4 function that returns nothing.
  *
  * @since 1.0.0
  * @category operations
@@ -379,25 +363,9 @@ export const buildV4BoundOperationUrl = (
 export const executeV4FunctionVoid = (
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  functionUrl: string
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${functionUrl}`
-
-  return Effect.gen(function*() {
-    const request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 function failed")
-  )
-}
+  functionUrl: OperationUrl
+): Effect.Effect<void, V4OperationError, never> =>
+  runV4<void, void, never>(client, config, "GET", functionUrl, undefined, "V4 function")
 
 /**
  * Execute a V4 function that returns a single entity.
@@ -408,29 +376,9 @@ export const executeV4FunctionVoid = (
 export const executeV4FunctionEntity = <A, I, R>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  functionUrl: string,
+  functionUrl: OperationUrl,
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<A, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${functionUrl}`
-
-  return Effect.gen(function*() {
-    const request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-    // V4 returns entity directly
-    const data = yield* HttpClientResponse.schemaBodyJson(schema)(response)
-    return data
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 function failed")
-  )
-}
+): Effect.Effect<A, V4OperationError, R> => runV4(client, config, "GET", functionUrl, schema, "V4 function")
 
 /**
  * Execute a V4 function that returns a collection.
@@ -441,32 +389,15 @@ export const executeV4FunctionEntity = <A, I, R>(
 export const executeV4FunctionCollection = <A, I, R>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  functionUrl: string,
+  functionUrl: OperationUrl,
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<ReadonlyArray<A>, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${functionUrl}`
-  const responseSchema = ODataV4CollectionResponse(schema)
-
-  return Effect.gen(function*() {
-    const request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    return data.value
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 function failed")
+): Effect.Effect<ReadonlyArray<A>, V4OperationError, R> =>
+  runV4(client, config, "GET", functionUrl, ODataV4CollectionResponse(schema), "V4 function").pipe(
+    Effect.map((data) => data.value)
   )
-}
 
 /**
- * Execute a V4 function that returns a primitive value.
+ * Execute a V4 function that returns a primitive value (`{ value: … }`).
  *
  * @since 1.0.0
  * @category operations
@@ -474,32 +405,18 @@ export const executeV4FunctionCollection = <A, I, R>(
 export const executeV4FunctionPrimitive = <A, I, R>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  functionUrl: string,
+  functionUrl: OperationUrl,
   schema: Schema.Codec<A, I, R>
-): Effect.Effect<A, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${functionUrl}`
-  const responseSchema = ODataV4ValueResponse(schema)
-
-  return Effect.gen(function*() {
-    const request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    return data.value
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 function failed")
+): Effect.Effect<A, V4OperationError, R> =>
+  runV4(client, config, "GET", functionUrl, ODataV4ValueResponse(schema), "V4 function").pipe(
+    Effect.map((data) => data.value)
   )
-}
 
 /**
- * Execute a V4 action (POST, may have side effects) that returns void.
+ * Execute a V4 action that returns nothing.
+ *
+ * The body is sent when given; without `bodySchema` it is serialized with
+ * `JSON.stringify`.
  *
  * @since 1.0.0
  * @category operations
@@ -507,32 +424,11 @@ export const executeV4FunctionPrimitive = <A, I, R>(
 export const executeV4ActionVoid = <B, BI>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  actionUrl: string,
+  actionUrl: OperationUrl,
   body?: B,
   bodySchema?: Schema.Codec<B, BI>
-): Effect.Effect<void, HttpClientError.HttpClientError | ODataError, never> => {
-  const url = `${config.baseUrl}${config.servicePath}${actionUrl}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.post(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    if (body && bodySchema) {
-      request = yield* HttpClientRequest.schemaBodyJson(bodySchema)(request, body)
-    }
-
-    yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 action failed")
-  )
-}
+): Effect.Effect<void, V4OperationError | HttpBody.HttpBodyError, never> =>
+  runV4<void, void, never>(client, config, "POST", actionUrl, undefined, "V4 action", actionBody(body, bodySchema))
 
 /**
  * Execute a V4 action that returns a single entity.
@@ -543,35 +439,12 @@ export const executeV4ActionVoid = <B, BI>(
 export const executeV4ActionEntity = <A, I, R, B, BI>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  actionUrl: string,
+  actionUrl: OperationUrl,
   responseSchema: Schema.Codec<A, I, R>,
   body?: B,
   bodySchema?: Schema.Codec<B, BI>
-): Effect.Effect<A, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${actionUrl}`
-
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.post(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    if (body && bodySchema) {
-      request = yield* HttpClientRequest.schemaBodyJson(bodySchema)(request, body)
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    return data
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 action failed")
-  )
-}
+): Effect.Effect<A, V4OperationError | HttpBody.HttpBodyError, R> =>
+  runV4(client, config, "POST", actionUrl, responseSchema, "V4 action", actionBody(body, bodySchema))
 
 /**
  * Execute a V4 action that returns a collection.
@@ -582,33 +455,27 @@ export const executeV4ActionEntity = <A, I, R, B, BI>(
 export const executeV4ActionCollection = <A, I, R, B, BI>(
   client: HttpClient.HttpClient,
   config: ODataClientConfigService,
-  actionUrl: string,
+  actionUrl: OperationUrl,
   schema: Schema.Codec<A, I, R>,
   body?: B,
   bodySchema?: Schema.Codec<B, BI>
-): Effect.Effect<ReadonlyArray<A>, HttpClientError.HttpClientError | ParseError | ODataError, R> => {
-  const url = `${config.baseUrl}${config.servicePath}${actionUrl}`
-  const responseSchema = ODataV4CollectionResponse(schema)
+): Effect.Effect<ReadonlyArray<A>, V4OperationError | HttpBody.HttpBodyError, R> =>
+  runV4(client, config, "POST", actionUrl, ODataV4CollectionResponse(schema), "V4 action", actionBody(body, bodySchema))
+    .pipe(Effect.map((data) => data.value))
 
-  return Effect.gen(function*() {
-    let request = HttpClientRequest.post(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json"),
-      HttpClientRequest.setHeader("Content-Type", "application/json"),
-      HttpClientRequest.setHeader("OData-Version", "4.0")
-    )
-
-    if (body && bodySchema) {
-      request = yield* HttpClientRequest.schemaBodyJson(bodySchema)(request, body)
-    }
-
-    const response = yield* client.pipe(
-      HttpClient.filterStatusOk,
-      (c) => c.execute(request)
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(responseSchema)(response)
-    return data.value
-  }).pipe(
-    Effect.scoped,
-    catchODataError("V4 action failed")
-  )
-}
+/**
+ * Execute a V4 action that returns a primitive value (`{ value: … }`).
+ *
+ * @since 1.4.0
+ * @category operations
+ */
+export const executeV4ActionPrimitive = <A, I, R, B, BI>(
+  client: HttpClient.HttpClient,
+  config: ODataClientConfigService,
+  actionUrl: OperationUrl,
+  schema: Schema.Codec<A, I, R>,
+  body?: B,
+  bodySchema?: Schema.Codec<B, BI>
+): Effect.Effect<A, V4OperationError | HttpBody.HttpBodyError, R> =>
+  runV4(client, config, "POST", actionUrl, ODataV4ValueResponse(schema), "V4 action", actionBody(body, bodySchema))
+    .pipe(Effect.map((data) => data.value))

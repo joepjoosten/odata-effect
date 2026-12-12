@@ -44,7 +44,14 @@ export interface ODataClientConfigService {
    *
    * @default false
    */
-  readonly useTunneling?: boolean
+  readonly useTunneling?: boolean | undefined
+  /**
+   * SAP client (mandant). When set, `sap-client=<value>` is added to every
+   * request URL.
+   *
+   * @since 1.4.0
+   */
+  readonly sapClient?: string | undefined
 }
 
 /**

@@ -23,18 +23,27 @@
     "test": "vitest",
     "coverage": "vitest --coverage"
   },
-  "dependencies": {
+  "peerDependencies": {
+    "effect": "^4.2.1"
+  },
+  "devDependencies": {
     "effect": "4.2.1"
   },
   "effect": {
     "generateExports": {
       "include": [
         "**/*.ts"
+      ],
+      "exclude": [
+        "internal/**"
       ]
     },
     "generateIndex": {
       "include": [
         "**/*.ts"
+      ],
+      "exclude": [
+        "internal/**"
       ]
     }
   }

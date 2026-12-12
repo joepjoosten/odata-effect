@@ -6,13 +6,6 @@
 export * as Cli from "./Cli.js"
 
 /**
- * CLI entry point for OData Effect Generator.
- *
- * @since 1.0.0
- */
-export * as bin from "./bin.js"
-
-/**
  * Digester for converting parsed EDMX into a DataModel.
  * Supports both OData V2 and V4.
  *

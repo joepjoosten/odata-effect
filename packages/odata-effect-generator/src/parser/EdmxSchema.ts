@@ -9,6 +9,12 @@
 // Common Types
 // ============================================================================
 
+/**
+ * Parsed EDMX document. Element and attribute prefixes are canonicalised by
+ * `parseODataMetadata` from their namespace URIs: EDMX elements use `edmx:`,
+ * EDM elements have no prefix, OData V2 metadata attributes use `m:` and SAP
+ * annotations use `sap:`, whatever prefixes the document itself declares.
+ */
 export interface ODataEdmxModel {
   readonly "edmx:Edmx": {
     readonly $: { readonly Version: string }
@@ -17,6 +23,7 @@ export interface ODataEdmxModel {
 }
 
 export interface DataServices {
+  readonly $?: { readonly "m:DataServiceVersion"?: string }
   readonly Schema: ReadonlyArray<Schema>
 }
 
@@ -252,6 +259,7 @@ export interface Operation {
   readonly $: {
     readonly Name: string
     readonly IsBound?: string
+    readonly IsComposable?: string
     readonly EntitySetPath?: string
   }
   readonly Parameter?: ReadonlyArray<OperationParameter>
@@ -286,6 +294,8 @@ export interface FunctionImport {
     readonly Function?: string
     readonly EntitySet?: string
     readonly ReturnType?: string
+    readonly IsBindable?: string
+    readonly IsSideEffecting?: string
     readonly "m:HttpMethod"?: string
   }
   readonly Parameter?: ReadonlyArray<OperationParameter>
@@ -305,9 +315,24 @@ export interface ActionImport {
 
 export type ODataVersion = "V2" | "V4"
 
+/**
+ * Detect the protocol version of a metadata document.
+ *
+ * - EDMX `4.0` and `4.01` are OData V4.
+ * - EDMX `1.0` is OData V1–V3. V1 and V2 (`m:DataServiceVersion` 1.0/2.0) are
+ *   generated as V2. V3 (`m:DataServiceVersion` 3.0) metadata is a superset of
+ *   V2 and is generated with V2 conventions (verbose JSON, V2 literals); V3-only
+ *   constructs such as actions and bindable function imports are skipped.
+ */
 export const detectODataVersion = (edmx: ODataEdmxModel): ODataVersion => {
-  const version = edmx["edmx:Edmx"].$.Version
-  if (version === "1.0") return "V2"
-  if (version === "4.0") return "V4"
+  const root = edmx["edmx:Edmx"]
+  if (!root) throw new Error("Not an EDMX document: missing edmx:Edmx root element")
+  const version = root.$?.Version
+  if (version === "4.0" || version === "4.01") return "V4"
+  if (version === "1.0") {
+    const dataServiceVersion = root["edmx:DataServices"]?.[0]?.$?.["m:DataServiceVersion"] ?? "2.0"
+    if (["1.0", "2.0", "3.0"].includes(dataServiceVersion)) return "V2"
+    throw new Error(`Unsupported DataServiceVersion: ${dataServiceVersion}`)
+  }
   throw new Error(`Unsupported EDMX version: ${version}`)
 }

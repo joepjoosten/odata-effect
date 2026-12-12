@@ -22,6 +22,39 @@ export interface GeneratorOptions {
    * Naming overrides for customizing generated type and property names.
    */
   readonly overrides?: NamingOverrides
+
+  /**
+   * Opt-in naming conventions. Defaults keep the established generated names.
+   */
+  readonly naming?: NamingOptions
+}
+
+/**
+ * Opt-in naming conventions for generated identifiers.
+ *
+ * Both options change generated names and are therefore off by default.
+ *
+ * @since 1.4.0
+ * @category config
+ */
+export interface NamingOptions {
+  /**
+   * Treat runs of capitals as one word when camel-casing properties, parameters
+   * and operation names: `ID` → `id`, `ProductID` → `productId`,
+   * `HTTPServer` → `httpServer`. The default lower-cases only the first
+   * character (`ID` → `iD`, `ProductID` → `productID`).
+   * @default false
+   */
+  readonly acronymAwareCamelCase?: boolean | undefined
+
+  /**
+   * Singularise entity set names for service names with English rules that
+   * keep words such as `Status`, `Address` or `Analysis` intact
+   * (`Statuses` → `StatusService`). The default only strips simple plural
+   * endings (`Status` → `StatuService`).
+   * @default false
+   */
+  readonly smartSingularize?: boolean | undefined
 }
 
 /**

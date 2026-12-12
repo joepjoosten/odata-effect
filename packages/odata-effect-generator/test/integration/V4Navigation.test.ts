@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest"
 import { Config, ODataV4 } from "@odata-effect/odata-effect"
 import * as PromiseRuntime from "@odata-effect/odata-effect-promise"
+import * as ODataUrlFormat from "@odata-effect/odata-effect/ODataUrlFormat"
 import * as Effect from "effect/Effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import * as Schema from "effect/Schema"
@@ -38,6 +39,7 @@ export const originalOptions = options
     } = {}
     new Function("require", "exports", output)((name: string) => {
       if (name === "@odata-effect/odata-effect") return { ODataV4 }
+      if (name === "@odata-effect/odata-effect/ODataUrlFormat") return ODataUrlFormat
       if (name === "@odata-effect/odata-effect-promise") return PromiseRuntime
       if (name === "effect/Schema") return Schema
       throw new Error(`Unexpected generated import: ${name}`)

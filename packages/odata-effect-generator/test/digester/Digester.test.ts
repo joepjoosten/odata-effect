@@ -144,8 +144,8 @@ describe("Digester", () => {
         expect(getNearestAirport!.parameters).toHaveLength(2)
 
         // Bound function
-        const getFavoriteAirline = dataModel.operations.get(
-          "Trippin.GetFavoriteAirline"
+        const getFavoriteAirline = [...dataModel.operations.values()].find(
+          (op) => op.fqName === "Trippin.GetFavoriteAirline"
         )
         expect(getFavoriteAirline).toBeDefined()
         expect(getFavoriteAirline!.type).toBe("Function")

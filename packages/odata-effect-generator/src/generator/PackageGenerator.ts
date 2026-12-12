@@ -4,6 +4,24 @@
  */
 import type { DataModel } from "../model/DataModel.js"
 
+/**
+ * Versions of the runtime packages that generated clients are written against.
+ *
+ * @since 1.4.0
+ * @category generation
+ */
+export const RUNTIME_VERSIONS = {
+  "@odata-effect/odata-effect": "^1.4.0",
+  "@odata-effect/odata-effect-promise": "^4.0.13",
+  effect: "^4.2.1"
+} as const
+
+/**
+ * Package configuration for generated clients.
+ *
+ * @since 1.0.0
+ * @category models
+ */
 export interface PackageConfig {
   readonly packageName: string
   readonly serviceName: string
@@ -33,12 +51,11 @@ export const generatePackageJson = (dataModel: DataModel, config: PackageConfig)
         test: "node --test",
         prepack: "npm run build"
       },
-      dependencies: {
-        "@odata-effect/odata-effect": "^1.3.2",
-        "@odata-effect/odata-effect-promise": "^4.0.11",
-        effect: "4.2.1"
-      },
+      // The runtime is shared with the application: a second copy of effect or
+      // the OData runtime would break service tags and schema identity.
+      peerDependencies: RUNTIME_VERSIONS,
       devDependencies: {
+        ...RUNTIME_VERSIONS,
         typescript: "^7.0.2",
         "@types/node": "^22.8.5"
       }
@@ -99,10 +116,3 @@ export const generateTsconfigBuild = (): string =>
     null,
     2
   )
-
-/** Generate a local Vitest configuration. @since 1.0.0 @category generation */
-export const generateVitestConfig = (): string =>
-  `import { defineConfig } from "vitest/config"
-
-export default defineConfig({ test: { include: ["test/**/*.test.ts"] } })
-`

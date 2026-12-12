@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Edge cases for OData V4 code generation. The EDMX namespace uses a non-standard prefix. -->
+<e:Edmx Version="4.01" xmlns:e="http://docs.oasis-open.org/odata/ns/edmx">
+  <e:DataServices>
+    <Schema Namespace="My.NS" Alias="self" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+      <TypeDefinition Name="Code" UnderlyingType="Edm.String"/>
+      <EnumType Name="Color">
+        <Member Name="Red" Value="1"/>
+        <Member Name="Blue" Value="2"/>
+      </EnumType>
+      <EnumType Name="Access" IsFlags="true">
+        <Member Name="Read" Value="1"/>
+        <Member Name="Write" Value="2"/>
+      </EnumType>
+      <ComplexType Name="A">
+        <Property Name="Label" Type="Edm.String"/>
+      </ComplexType>
+      <EntityType Name="Base" Abstract="true">
+        <Key><PropertyRef Name="ID"/></Key>
+        <Property Name="ID" Type="Edm.Guid" Nullable="false"/>
+        <Property Name="Code" Type="self.Code"/>
+      </EntityType>
+      <EntityType Name="Derived" BaseType="self.Base">
+        <Property Name="Shade" Type="self.Color"/>
+        <Property Name="Rights" Type="self.Access"/>
+        <Property Name="Tags" Type="Collection(Edm.String)"/>
+        <Property Name="Info" Type="self.A"/>
+        <Property Name="OtherInfo" Type="Other.A"/>
+        <Property Name="Total" Type="Edm.Int64"/>
+        <Property Name="Price" Type="Edm.Decimal"/>
+        <NavigationProperty Name="Parts" Type="Collection(self.Part)"/>
+      </EntityType>
+      <EntityType Name="Part">
+        <Key><PropertyRef Name="Serial"/><PropertyRef Name="Batch"/></Key>
+        <Property Name="Serial" Type="Edm.Guid" Nullable="false"/>
+        <Property Name="Batch" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Event">
+        <Key><PropertyRef Name="At"/></Key>
+        <Property Name="At" Type="Edm.DateTimeOffset" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Counter">
+        <Key><PropertyRef Name="Big"/></Key>
+        <Property Name="Big" Type="Edm.Int64" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Amount">
+        <Key><PropertyRef Name="Value"/></Key>
+        <Property Name="Value" Type="Edm.Decimal" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Swatch">
+        <Key><PropertyRef Name="Shade"/></Key>
+        <Property Name="Shade" Type="self.Color" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Schema">
+        <Key><PropertyRef Name="Id"/></Key>
+        <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Effect">
+        <Key><PropertyRef Name="Id"/></Key>
+        <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="DateTime">
+        <Key><PropertyRef Name="Id"/></Key>
+        <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="FooBar">
+        <Key><PropertyRef Name="Id"/></Key>
+        <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+        <Property Name="Foo_Bar" Type="Edm.String"/>
+        <Property Name="FooBar" Type="Edm.String"/>
+      </EntityType>
+      <EntityType Name="Foo_Bar">
+        <Key><PropertyRef Name="Id"/></Key>
+        <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="_1Thing">
+        <Key><PropertyRef Name="_1Key"/></Key>
+        <Property Name="_1Key" Type="Edm.String" Nullable="false"/>
+      </EntityType>
+      <EntityType Name="Status">
+        <Key><PropertyRef Name="Id"/></Key>
+        <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+      </EntityType>
+      <Function Name="Find">
+        <Parameter Name="Term" Type="Edm.String" Nullable="false"/>
+        <ReturnType Type="Collection(self.Derived)"/>
+      </Function>
+      <Function Name="Find">
+        <Parameter Name="Term" Type="Edm.String" Nullable="false"/>
+        <Parameter Name="Shade" Type="self.Color" Nullable="false"/>
+        <ReturnType Type="Collection(self.Derived)"/>
+      </Function>
+      <Function Name="ByGuid">
+        <Parameter Name="Id" Type="Edm.Guid" Nullable="false"/>
+        <ReturnType Type="Edm.Int64"/>
+      </Function>
+      <Function Name="Rank" IsBound="true">
+        <Parameter Name="item" Type="self.Derived"/>
+        <Parameter Name="Weight" Type="Edm.Int32" Nullable="false"/>
+        <ReturnType Type="Edm.Int32"/>
+      </Function>
+      <Function Name="Rank" IsBound="true">
+        <Parameter Name="item" Type="self.Part"/>
+        <ReturnType Type="Edm.Int32"/>
+      </Function>
+      <Action Name="delete">
+        <Parameter Name="Reason" Type="Edm.String" Nullable="false"/>
+      </Action>
+      <Action Name="Count">
+        <Parameter Name="Info" Type="self.A" Nullable="false"/>
+        <ReturnType Type="Edm.Int32"/>
+      </Action>
+      <Action Name="Archive" IsBound="true">
+        <Parameter Name="items" Type="Collection(self.Derived)"/>
+        <Parameter Name="Before" Type="Edm.DateTimeOffset" Nullable="false"/>
+        <ReturnType Type="Edm.Int32"/>
+      </Action>
+      <EntityContainer Name="EdgeService">
+        <EntitySet Name="Things" EntityType="self.Derived">
+          <NavigationPropertyBinding Path="Parts" Target="Parts"/>
+        </EntitySet>
+        <EntitySet Name="Parts" EntityType="self.Part"/>
+        <EntitySet Name="Events" EntityType="self.Event"/>
+        <EntitySet Name="Counters" EntityType="self.Counter"/>
+        <EntitySet Name="Amounts" EntityType="self.Amount"/>
+        <EntitySet Name="Swatches" EntityType="self.Swatch"/>
+        <EntitySet Name="Schemas" EntityType="self.Schema"/>
+        <EntitySet Name="Effects" EntityType="self.Effect"/>
+        <EntitySet Name="DateTimes" EntityType="self.DateTime"/>
+        <EntitySet Name="FooBars" EntityType="self.FooBar"/>
+        <EntitySet Name="Foo_Bars" EntityType="self.Foo_Bar"/>
+        <EntitySet Name="Things1" EntityType="self._1Thing"/>
+        <EntitySet Name="Product" EntityType="self.Status"/>
+        <EntitySet Name="Products" EntityType="self.Status"/>
+        <EntitySet Name="Status" EntityType="self.Status"/>
+        <Singleton Name="Current" Type="self.Derived"/>
+        <FunctionImport Name="Search" Function="self.Find" EntitySet="Things"/>
+        <FunctionImport Name="ByGuid" Function="self.ByGuid"/>
+        <ActionImport Name="Remove" Action="self.delete"/>
+        <ActionImport Name="Count" Action="self.Count"/>
+      </EntityContainer>
+    </Schema>
+    <Schema Namespace="Other" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+      <ComplexType Name="A">
+        <Property Name="Value" Type="Edm.Int32"/>
+      </ComplexType>
+    </Schema>
+  </e:DataServices>
+</e:Edmx>

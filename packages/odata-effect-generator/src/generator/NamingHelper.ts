@@ -43,6 +43,48 @@ export const toCamelCase = (str: string): string => {
 }
 
 /**
+ * Convert a string to camelCase, treating runs of capitals as one word.
+ *
+ * @example
+ * toAcronymAwareCamelCase("ID") // "id"
+ * toAcronymAwareCamelCase("ProductID") // "productId"
+ * toAcronymAwareCamelCase("HTTPServer") // "httpServer"
+ * toAcronymAwareCamelCase("product_ID") // "productId"
+ *
+ * @since 1.4.0
+ * @category naming
+ */
+export const toAcronymAwareCamelCase = (str: string): string => {
+  const words = str.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+/g) ?? []
+  if (words.length === 0) return str
+  const result = words.map((word, index) => {
+    const lower = word.toLowerCase()
+    return index === 0 ? lower : lower.charAt(0).toUpperCase() + lower.slice(1)
+  }).join("")
+  return str.startsWith("_") ? `_${result}` : result
+}
+
+/**
+ * Whether a string is a syntactically valid JavaScript identifier name
+ * (reserved words are not checked).
+ *
+ * @since 1.4.0
+ * @category naming
+ */
+export const isIdentifierName = (str: string): boolean => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(str)
+
+/**
+ * Format an object key, quoting it when it is not a plain identifier name.
+ *
+ * @since 1.4.0
+ * @category naming
+ */
+export const formatObjectKey = (key: string): string => isIdentifierName(key) ? key : JSON.stringify(key)
+
+/** Prefix an underscore when case conversion produced a leading digit (`_1Thing` → `1Thing`). */
+const ensureIdentifierStart = (str: string): string => /^[0-9]/.test(str) ? `_${str}` : str
+
+/**
  * Ensure a string is a valid TypeScript identifier.
  * Prefixes with underscore if it starts with a number.
  *
@@ -64,9 +106,12 @@ export const toValidIdentifier = (str: string): string => {
  * @since 1.0.0
  * @category naming
  */
-export const getPropertyName = (odataName: string): string => {
-  return toCamelCase(toValidIdentifier(odataName))
-}
+export const getPropertyName = (odataName: string, options?: { readonly acronymAware?: boolean }): string =>
+  ensureIdentifierStart(
+    options?.acronymAware
+      ? toAcronymAwareCamelCase(toValidIdentifier(odataName))
+      : toCamelCase(toValidIdentifier(odataName))
+  )
 
 /**
  * Get the TypeScript class name for an OData entity or complex type.
@@ -74,8 +119,48 @@ export const getPropertyName = (odataName: string): string => {
  * @since 1.0.0
  * @category naming
  */
-export const getClassName = (odataName: string): string => {
-  return toPascalCase(toValidIdentifier(odataName))
+export const getClassName = (odataName: string): string =>
+  ensureIdentifierStart(toPascalCase(toValidIdentifier(odataName)))
+
+const IRREGULAR_PLURALS: Record<string, string> = { People: "Person", Children: "Child", Men: "Man", Women: "Woman" }
+
+/**
+ * Singularise an entity set name.
+ *
+ * The default rules only strip simple plural endings and are kept for
+ * compatibility. `smart` keeps singular words ending in `ss`, `us` or `is`
+ * intact and handles a few irregular plurals.
+ *
+ * @since 1.4.0
+ * @category naming
+ */
+export const singularize = (name: string, smart = false): string => {
+  if (smart) {
+    for (const [plural, singular] of Object.entries(IRREGULAR_PLURALS)) {
+      if (name.endsWith(plural)) return name.slice(0, -plural.length) + singular
+    }
+    if (name.endsWith("ies")) return name.slice(0, -3) + "y"
+    if (/(?:ss|sh|ch|x|z|us)es$/.test(name)) return name.slice(0, -2)
+    if (/(?:ss|us|is)$/.test(name)) return name
+    return name.endsWith("s") ? name.slice(0, -1) : name
+  }
+  if (name.endsWith("ies")) {
+    // "Categories" -> "Category"
+    return name.slice(0, -3) + "y"
+  }
+  if (
+    name.endsWith("xes") || name.endsWith("ches") ||
+    name.endsWith("shes") || name.endsWith("sses") ||
+    name.endsWith("zes")
+  ) {
+    // "Boxes" -> "Box", "Beaches" -> "Beach", etc.
+    return name.slice(0, -2)
+  }
+  if (name.endsWith("s") && !name.endsWith("ss")) {
+    // "Products" -> "Product", "Airlines" -> "Airline"
+    return name.slice(0, -1)
+  }
+  return name
 }
 
 /**
@@ -87,25 +172,8 @@ export const getClassName = (odataName: string): string => {
  * @since 1.0.0
  * @category naming
  */
-export const getServiceClassName = (entitySetName: string): string => {
-  // Remove trailing 's' if present to singularize
-  let singular = entitySetName
-  if (singular.endsWith("ies")) {
-    // "Categories" -> "Category"
-    singular = singular.slice(0, -3) + "y"
-  } else if (
-    singular.endsWith("xes") || singular.endsWith("ches") ||
-    singular.endsWith("shes") || singular.endsWith("sses") ||
-    singular.endsWith("zes")
-  ) {
-    // "Boxes" -> "Box", "Beaches" -> "Beach", etc.
-    singular = singular.slice(0, -2)
-  } else if (singular.endsWith("s") && !singular.endsWith("ss")) {
-    // "Products" -> "Product", "Airlines" -> "Airline"
-    singular = singular.slice(0, -1)
-  }
-  return `${toPascalCase(singular)}Service`
-}
+export const getServiceClassName = (entitySetName: string, options?: { readonly smart?: boolean }): string =>
+  `${toPascalCase(singularize(entitySetName, options?.smart))}Service`
 
 /**
  * Get the query paths interface name for a type.
@@ -205,7 +273,8 @@ export const getPropertyNameWithOverrides = (
   odataName: string,
   typeName: string,
   typeKind: "entity" | "complex",
-  overrides?: NamingOverrides
+  overrides?: NamingOverrides,
+  options?: { readonly acronymAware?: boolean }
 ): string => {
   // Check for override first
   const override = getPropertyOverride(overrides, typeName, typeKind, odataName)
@@ -214,7 +283,7 @@ export const getPropertyNameWithOverrides = (
   }
 
   // Fall back to default camelCase conversion
-  return getPropertyName(odataName)
+  return getPropertyName(odataName, options)
 }
 
 /**
@@ -255,7 +324,8 @@ export const getClassNameWithOverrides = (
  */
 export const getOperationNameWithOverrides = (
   odataName: string,
-  overrides?: NamingOverrides
+  overrides?: NamingOverrides,
+  options?: { readonly acronymAware?: boolean }
 ): string => {
   // Check for override first
   const override = getOperationOverride(overrides, odataName)
@@ -264,7 +334,7 @@ export const getOperationNameWithOverrides = (
   }
 
   // Fall back to default camelCase conversion
-  return getPropertyName(odataName)
+  return getPropertyName(odataName, options)
 }
 
 /**
@@ -281,7 +351,8 @@ export const getOperationNameWithOverrides = (
 export const getOperationParameterNameWithOverrides = (
   odataParamName: string,
   odataOperationName: string,
-  overrides?: NamingOverrides
+  overrides?: NamingOverrides,
+  options?: { readonly acronymAware?: boolean }
 ): string => {
   // Check for override first
   const override = getOperationParameterOverride(overrides, odataOperationName, odataParamName)
@@ -290,7 +361,7 @@ export const getOperationParameterNameWithOverrides = (
   }
 
   // Fall back to default camelCase conversion
-  return getPropertyName(odataParamName)
+  return getPropertyName(odataParamName, options)
 }
 
 // ============================================================================

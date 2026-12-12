@@ -5,9 +5,10 @@
 import type { DataModel } from "../model/DataModel.js"
 import { generateIndex } from "./IndexGenerator.js"
 import { generateModels } from "./ModelsGenerator.js"
+import type { ModuleOptions } from "./ModuleWriter.js"
 import { formatRelativeImport } from "./NamingHelper.js"
 import { generateNavigations } from "./NavigationGenerator.js"
-import { generateOperations } from "./OperationsGenerator.js"
+import { generatedOperations, generateOperations } from "./OperationsGenerator.js"
 import { generateQueryModels } from "./QueryModelsGenerator.js"
 import { generateServiceFns } from "./ServiceFnGenerator.js"
 
@@ -37,8 +38,13 @@ const moduleNames = (entries: ReadonlyArray<readonly [string, string]>, prefix: 
 }
 
 /**
- * Generate source files. The single-file template APIs remain available for
- * callers that explicitly assemble legacy output themselves.
+ * Generate source files: one module per model type, operation and entity set
+ * or singleton, plus facades (`Models`, `Operations`, `Services`) that
+ * re-export them, query models, path builders and the index.
+ *
+ * Every module imports model schemas directly from the module that declares
+ * them, so importing one service or operation only loads the schemas it uses.
+ *
  * @since 1.3.0
  * @category generation
  */
@@ -49,71 +55,27 @@ export const generateSourceFiles = (
   const files: Array<SourceFile> = []
   const specifier = (name: string) => formatRelativeImport(name, options.esmExtensions)
   const types = [...model.enumTypes.values(), ...model.complexTypes.values(), ...model.entityTypes.values()]
-  const typesById = new Map(types.map((type) => [type.fqName, type]))
-  const names = moduleNames(types.map((type) => [type.fqName, type.name]), "Models")
-  const schemaModules = new Map<string, string>()
-  for (const type of types) {
-    const module = names.get(type.fqName)!
-    schemaModules.set(type.name, module)
-    if ("properties" in type) schemaModules.set(`Editable${type.name}`, module)
-    if (model.entityTypes.has(type.fqName)) {
-      schemaModules.set(`Create${type.name}`, module)
-      schemaModules.set(`PartialEditable${type.name}`, module)
-      if (model.entityTypes.get(type.fqName)!.keys.length) schemaModules.set(`${type.name}Id`, module)
-    }
+  const modelModules = moduleNames(types.map((type) => [type.fqName, type.name]), "Models")
+  const moduleOptions: ModuleOptions = {
+    esmExtensions: options.esmExtensions,
+    modelModule: (fqName) => modelModules.get(fqName) ?? "Models"
   }
 
-  // These imports are emitted by our templates (not arbitrary consumer source).
-  // Resolve each binding to its metadata module instead of the Models facade.
-  const narrowModelImports = (content: string): string =>
-    content.replace(
-      /import \{([^}]+)\} from "\.\/Models(?:\.js)?"/g,
-      (_, bindings: string) =>
-        bindings.split(",").map((binding) => {
-          const name = binding.trim()
-          const symbol = name.replace(/^type /, "")
-          const module = schemaModules.get(symbol)
-          if (!module) throw new Error(`No generated schema module for ${symbol}`)
-          return `import { ${name} } from "${specifier(module)}"`
-        }).join("\n")
-    )
-
-  const modelExports: Array<string> = []
-  for (const [id, module] of names) {
-    const type = typesById.get(id)!
-    const subset: DataModel = {
-      ...model,
-      enumTypes: new Map(model.enumTypes.has(id) ? [[id, model.enumTypes.get(id)!]] : []),
-      complexTypes: new Map(model.complexTypes.has(id) ? [[id, model.complexTypes.get(id)!]] : []),
-      entityTypes: new Map(model.entityTypes.has(id) ? [[id, model.entityTypes.get(id)!]] : [])
-    }
-    // Inheritance is already flattened by the digester. Only actual fields
-    // contribute runtime edges, not the otherwise unused base schema value.
-    const dependencies = new Set<string>()
-    if ("properties" in type) {
-      for (const property of type.properties) {
-        if (schemaModules.has(property.typeMapping.effectSchema)) dependencies.add(property.typeMapping.effectSchema)
-      }
-      for (const navigation of type.navigationProperties) dependencies.add(navigation.targetType)
-    }
-    dependencies.delete(type.name)
-    const imports = [...dependencies].sort().map((dependency) => {
-      const target = schemaModules.get(dependency)
-      if (!target) throw new Error(`Unknown schema dependency ${dependency} in ${type.fqName}`)
-      return `import { ${dependency} } from "${specifier(target)}"`
-    })
-    files.push({ fileName: `${module}.ts`, content: `${imports.join("\n")}\n${generateModels(subset)}` })
-    modelExports.push(`export * from "${specifier(module)}"`)
+  for (const [fqName, module] of modelModules) {
+    files.push({ fileName: `${module}.ts`, content: generateModels(model, { ...moduleOptions, types: [fqName] }) })
   }
-  files.push({ fileName: "Models.ts", content: modelExports.join("\n") + "\n" })
+  files.push({
+    fileName: "Models.ts",
+    content: [...modelModules.values()].map((module) => `export * from "${specifier(module)}"\n`).join("")
+  })
 
-  const operations = [...model.operations.entries()].filter(([, operation]) => !operation.isBound)
-  const operationNames = moduleNames(operations.map(([id, operation]) => [id, operation.name]), "Operations")
+  const operations = generatedOperations(model)
+  const operationModules = moduleNames(operations.map(([id, operation]) => [id, operation.name]), "Operations")
   const operationExports: Array<string> = []
-  for (const [id, module] of operationNames) {
-    const operation = model.operations.get(id)!
-    const result = generateOperations({ ...model, operations: new Map([[id, operation]]) }, options)
-    files.push({ fileName: `${module}.ts`, content: narrowModelImports(result.operationsFile!.content) })
+  for (const [id, module] of operationModules) {
+    const result = generateOperations(model, { ...moduleOptions, operations: [id] })
+    files.push({ fileName: `${module}.ts`, content: result.operationsFile!.content })
+    // Every operation module declares the shared error and context types; export them once.
     if (operationExports.length === 0) {
       operationExports.push(`export type { OperationsError, OperationsContext } from "${specifier(module)}"`)
     }
@@ -121,21 +83,29 @@ export const generateSourceFiles = (
   }
   if (operations.length) files.push({ fileName: "Operations.ts", content: operationExports.join("\n") + "\n" })
 
-  const serviceNames = moduleNames([...model.entitySets].map(([id, set]) => [id, set.name]), "Services")
+  const serviceModules = moduleNames(
+    [...model.entitySets.keys(), ...model.singletons.keys()].map((name) => [name, name]),
+    "Services"
+  )
   const crudModule = model.version === "V4" ? "CrudV4" : "Crud"
   const serviceExports = [
     `export type { CrudError, CrudContext, CrudService } from "@odata-effect/odata-effect/${crudModule}"`
   ]
-  for (const [id, module] of serviceNames) {
-    const set = model.entitySets.get(id)!
-    const result = generateServiceFns({ ...model, entitySets: new Map([[id, set]]) }, options)
-    files.push({ fileName: `${module}.ts`, content: narrowModelImports(result.servicesFile.content) })
+  for (const [name, module] of serviceModules) {
+    const entitySet = model.entitySets.get(name)
+    const singleton = model.singletons.get(name)
+    const subset: DataModel = {
+      ...model,
+      entitySets: new Map(entitySet ? [[name, entitySet]] : []),
+      singletons: new Map(singleton ? [[name, singleton]] : [])
+    }
+    files.push({ fileName: `${module}.ts`, content: generateServiceFns(subset, moduleOptions).servicesFile.content })
     serviceExports.push(`export * from "${specifier(module)}"`)
   }
   files.push({ fileName: "Services.ts", content: serviceExports.join("\n") + "\n" })
   // Both of these templates import model types only: no runtime schema edges.
-  files.push({ fileName: "QueryModels.ts", content: generateQueryModels(model, options) })
-  for (const file of generateNavigations(model, options).navigationFiles) files.push(file)
+  files.push({ fileName: "QueryModels.ts", content: generateQueryModels(model, moduleOptions) })
+  for (const file of generateNavigations(model, moduleOptions).navigationFiles) files.push(file)
   files.push({ fileName: "index.ts", content: generateIndex(model, options) })
   return files
 }

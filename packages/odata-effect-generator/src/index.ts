@@ -14,6 +14,19 @@ export * as Cli from "./Cli.js"
 export * as Digester from "./digester/Digester.js"
 
 /**
+ * Allocation of unique, valid identifiers for generated code.
+ *
+ * The digester resolves every generated top-level identifier through a scope
+ * once, so all generators share one table of final names. A preferred name is
+ * kept whenever it is a valid identifier that is not reserved and not yet
+ * taken; otherwise the next candidate is tried, and finally deterministic
+ * `_`, `_2`, `_3`, ... suffixes.
+ *
+ * @since 1.4.0
+ */
+export * as NameScope from "./digester/NameScope.js"
+
+/**
  * Type mapper for converting OData types to Effect Schema types and query paths.
  *
  * @since 1.0.0
@@ -40,6 +53,14 @@ export * as IndexGenerator from "./generator/IndexGenerator.js"
  * @since 1.0.0
  */
 export * as ModelsGenerator from "./generator/ModelsGenerator.js"
+
+/**
+ * Shared helpers for writing generated modules: protocol-specific runtime
+ * identifiers, import computation and module resolution.
+ *
+ * @since 1.4.0
+ */
+export * as ModuleWriter from "./generator/ModuleWriter.js"
 
 /**
  * Naming utilities for code generation.
@@ -76,8 +97,10 @@ export * as NavigationGenerator from "./generator/NavigationGenerator.js"
 /**
  * Generator for OData operations (FunctionImports, Functions, Actions).
  *
- * OData V2: FunctionImports
- * OData V4: Functions (GET, no side effects) and Actions (POST, with side effects)
+ * OData V2: FunctionImports (GET or POST as declared by `m:HttpMethod`)
+ * OData V4: Functions (GET, parameters in the URL) and Actions (POST, parameters in the body),
+ * unbound (invoked through their FunctionImport/ActionImport) or bound to an entity or
+ * entity collection (invoked on a path).
  *
  * @since 1.0.0
  */
@@ -115,6 +138,11 @@ export * as SourceFilesGenerator from "./generator/SourceFilesGenerator.js"
 /**
  * Intermediate representation for OData metadata.
  * This is the central data model that digesters create and generators consume.
+ *
+ * All TypeScript identifiers in the model (`name` fields and the `names`
+ * records) are final: the digester resolves them once so that they are valid,
+ * unique and do not clash with names imported by generated modules. Generators
+ * must use them verbatim instead of deriving names themselves.
  *
  * @since 1.0.0
  */
